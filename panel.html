@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Panel administrativo – Club California</title>
+<link rel="stylesheet" href="css/app.css">
+<style>
+main{max-width:1320px}
+.filtros{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.filtros label{min-width:130px}
+.tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.tabs button{flex:none;background:#fff;color:var(--ink);border:1px solid var(--line);min-height:44px}
+.tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:grid;gap:2px}
+.kpi span{font-size:13px;color:var(--mut);font-weight:600}
+.kpi b{font-size:32px;line-height:1.1;font-variant-numeric:tabular-nums}
+.kpi small{font-size:13px;color:var(--mut)}
+.st{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;padding:4px 8px;border-radius:8px;background:#eef0f3;white-space:nowrap;margin:2px 0}
+.st.ok{background:var(--ok-soft);color:var(--ok)}.st.warn{background:var(--warn-soft);color:#7a4a00}.st.bad{background:var(--bad-soft);color:var(--bad)}.st.info{background:#e7eefc;color:#234a9a}
+.st i{font-style:normal;font-weight:800}
+td.pasos{display:flex;flex-wrap:wrap;gap:6px}
+.sub{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:10px}
+.chk{display:flex;align-items:center;gap:6px;font-weight:500;color:var(--ink);font-size:14px}
+.chk input{width:20px;height:20px;min-height:auto}
+.neg{color:var(--bad)}.pos{color:var(--ok)}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand">Club California<small>Panel administrativo</small></div>
+  <a class="btn sec sm" href="index.html" style="min-height:38px">Pesaje</a>
+  <a class="btn sec sm" href="recipientes.html" style="min-height:38px">Recipientes</a>
+  <span class="user" id="usuario"></span>
+  <button class="ghost sm hidden" id="btnSalir">Salir</button>
+</div>
+<div id="app"><main><p class="mut">Cargando…</p></main></div>
+<script src="js/comun.js"></script>
+<script src="js/panel.js"></script>
+</body>
+</html>

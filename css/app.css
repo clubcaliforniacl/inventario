@@ -1,0 +1,102 @@
+/* Club California · estilos comunes */
+:root{
+  --bg:#f4f5f7; --card:#fff; --ink:#15171c; --mut:#5b616e; --line:#dfe2e8;
+  --acc:#e2572b; --acc-ink:#fff; --acc-soft:#fde9e1;
+  --ok:#0e8345; --ok-soft:#dcf3e6; --warn:#b26b00; --warn-soft:#fff0d1; --bad:#c42b2b; --bad-soft:#fde3e3;
+  --r:14px;
+}
+*{box-sizing:border-box;min-width:0}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+h1,h2,h3{line-height:1.15;margin:0}
+h1{font-size:22px}h2{font-size:20px}h3{font-size:17px}
+.mut{color:var(--mut);font-size:14px}
+.hidden{display:none!important}
+
+/* Barra superior */
+.top{position:sticky;top:0;z-index:20;background:var(--ink);color:#fff;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:10px 16px}
+.top .brand{font-weight:800;font-size:18px;margin-right:auto}
+.top .brand small{display:block;font-weight:500;font-size:12px;color:#aab1bf}
+.top select,.top button{min-height:40px}
+.top .user{font-size:14px;color:#d8dce4}
+
+main{max-width:1180px;margin:0 auto;padding:16px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.spread{justify-content:space-between}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px}
+
+/* Controles */
+button,.btn{font:inherit;font-weight:650;border:0;border-radius:10px;padding:10px 18px;min-height:48px;cursor:pointer;background:var(--acc);color:var(--acc-ink);display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none}
+button.sec,.btn.sec{background:#e9ecf1;color:var(--ink)}
+button.ghost{background:transparent;color:inherit;border:1px solid currentColor}
+button.danger{background:var(--bad);color:#fff}
+button.ok{background:var(--ok);color:#fff}
+button.big{font-size:22px;min-height:72px;padding:16px 32px;border-radius:14px}
+button.sm{min-height:38px;padding:6px 12px;font-size:14px}
+button:disabled{opacity:.38;cursor:not-allowed}
+:focus-visible{outline:3px solid #7aa2ff;outline-offset:2px}
+input,select,textarea{font:inherit;font-size:16px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);min-height:46px}
+textarea{min-height:80px;width:100%}
+label{display:grid;gap:4px;font-size:14px;color:var(--mut);font-weight:600}
+label input,label select{color:var(--ink);font-weight:400}
+
+/* Estados */
+.chip{display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:14px;padding:6px 12px;border-radius:999px;background:#eceef2;color:var(--ink)}
+.chip::before{content:"";width:9px;height:9px;border-radius:50%;background:currentColor;opacity:.8}
+.chip.ok{background:var(--ok-soft);color:var(--ok)}.chip.warn{background:var(--warn-soft);color:var(--warn)}.chip.bad{background:var(--bad-soft);color:var(--bad)}
+.tag{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:6px;background:#eceef2}
+.tag.warn{background:var(--warn-soft);color:var(--warn)}.tag.bad{background:var(--bad-soft);color:var(--bad)}.tag.ok{background:var(--ok-soft);color:var(--ok)}
+
+/* Tablas */
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:13px;color:var(--mut);font-weight:700}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+tr.inactivo td{color:#9aa0ab}
+@media(max-width:640px){
+  .stack thead{display:none}.stack tr{display:grid;padding:8px 0;border-bottom:1px solid var(--line)}
+  .stack td{border:0;padding:3px 0;display:flex;gap:8px}.stack td::before{content:attr(data-l);min-width:7.5em;color:var(--mut);font-size:13px}
+  .stack td.num{text-align:left}
+}
+
+/* Peso */
+.peso{border:4px solid var(--line);border-radius:18px;padding:18px;display:grid;gap:8px;justify-items:center;text-align:center;background:#fff}
+.peso.estable{border-color:var(--ok)}.peso.midiendo{border-color:var(--warn)}.peso.error{border-color:var(--bad)}
+.peso .valor{font-size:clamp(52px,10vw,104px);font-weight:800;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-1.5px}
+.peso .valor small{font-size:.4em;font-weight:700;color:var(--mut);margin-left:4px}
+
+/* Modal */
+.modal{position:fixed;inset:0;background:rgba(15,17,22,.55);display:grid;place-items:center;padding:16px;z-index:50}
+.modal>div{background:#fff;border-radius:18px;max-width:640px;width:100%;max-height:92vh;overflow:auto;padding:20px;display:grid;gap:14px;box-shadow:0 20px 60px rgba(0,0,0,.25)}
+.modal header{display:flex;justify-content:space-between;align-items:center;gap:10px}
+
+/* Avisos */
+#toasts{position:fixed;top:72px;right:16px;display:grid;gap:8px;z-index:60;width:min(92vw,380px);pointer-events:none}
+.toast{padding:14px 16px;border-radius:12px;background:var(--ink);color:#fff;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.2)}
+.toast.ok{background:var(--ok)}.toast.bad{background:var(--bad)}.toast.warn{background:var(--warn)}
+
+/* Acceso */
+.login{max-width:560px;margin:40px auto;display:grid;gap:16px}
+.nombres{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.nombres button{min-height:64px;background:#fff;color:var(--ink);border:2px solid var(--line);font-size:17px}
+.nombres button:hover{border-color:var(--acc)}
+.pin-dots{display:flex;gap:14px;justify-content:center;margin:6px 0}
+.pin-dots span{width:18px;height:18px;border-radius:50%;border:2px solid var(--ink)}
+.pin-dots span.on{background:var(--ink)}
+.teclado{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:340px;margin:0 auto;width:100%}
+.teclado button{min-height:64px;font-size:26px;background:#fff;color:var(--ink);border:2px solid var(--line)}
+
+/* Etiquetas para imprimir */
+#etiquetas{display:none}
+@media print{
+  body{background:#fff}
+  body>*:not(#etiquetas){display:none!important}
+  #etiquetas{display:grid!important;grid-template-columns:1fr 1fr;gap:6mm;padding:0}
+  .etq{border:1.5px dashed #bbb;border-radius:4mm;padding:6mm 5mm 4mm;break-inside:avoid;display:grid;gap:2mm;text-align:center;align-content:space-between;min-height:42mm}
+  .etq .marca{font-size:8pt;letter-spacing:.5px;color:#777}
+  .etq .prod{font-size:30pt;font-weight:800;line-height:1.05;color:#111;overflow-wrap:anywhere}
+  .etq .cod{font-size:8pt;color:#999}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pesaje de inventario – Club California</title>
+<link rel="stylesheet" href="css/app.css">
+<style>
+.seq{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px}
+.paso{border:2px solid var(--line);border-radius:16px;padding:16px;display:grid;gap:6px;background:#fff;text-align:left;color:var(--ink);font-weight:500;min-height:120px;align-content:start}
+.paso b{font-size:20px}.paso.hecho{background:var(--ok-soft);border-color:#a9dfc0}.paso.sig{border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-soft)}
+.paso.curso{border-color:var(--warn);background:var(--warn-soft)}
+.pesaje{display:grid;grid-template-columns:minmax(0,300px) minmax(0,1fr);gap:16px;align-items:start}
+@media(max-width:860px){.pesaje{grid-template-columns:1fr}.pesaje aside{order:2}}
+.lista{display:grid;gap:4px;max-height:70vh;overflow:auto}
+.lista button{justify-content:flex-start;text-align:left;background:#fff;color:var(--ink);border:1px solid var(--line);min-height:48px;padding:8px 10px;font-weight:500;gap:10px}
+.lista button.act{border:2px solid var(--acc);background:var(--acc-soft)}
+.lista button .ic{width:24px;height:24px;border-radius:50%;border:2px solid var(--line);flex:none;display:grid;place-items:center;font-size:14px;font-weight:800}
+.lista button.ok .ic{background:var(--ok);border-color:var(--ok);color:#fff}
+.lista button.al .ic{background:var(--warn);border-color:var(--warn);color:#fff}
+.lista small{color:var(--mut);margin-left:auto;font-variant-numeric:tabular-nums}
+.barra{height:12px;border-radius:99px;background:#e6e8ec;overflow:hidden}.barra i{display:block;height:100%;background:var(--ok);transition:width .3s}
+.actual h2{font-size:clamp(28px,5vw,44px)}
+.cuenta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;text-align:center}
+.cuenta div{background:#f6f7f9;border-radius:12px;padding:10px}.cuenta span{display:block;font-size:13px;color:var(--mut)}
+.cuenta b{font-size:clamp(22px,4vw,34px);font-variant-numeric:tabular-nums}
+.cuenta .neto{background:var(--ink);color:#fff}.cuenta .neto span{color:#c9ced8}
+.aviso{border-radius:12px;padding:12px 14px;font-weight:600}
+.aviso.warn{background:var(--warn-soft);color:#7a4a00}.aviso.bad{background:var(--bad-soft);color:var(--bad)}.aviso.ok{background:var(--ok-soft);color:var(--ok)}
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="brand">Club California<small id="subt">Pesaje de inventario</small></div>
+  <span class="chip" id="chipCola" title="Registros pendientes de enviar">—</span>
+  <span class="chip" id="chipBal">Balanza sin conectar</span>
+  <button class="sm" id="btnBal">Conectar balanza</button>
+  <span class="user" id="usuario"></span>
+  <button class="ghost sm hidden" id="btnSalir">Salir</button>
+</div>
+<div id="app"><main><p class="mut">Cargando…</p></main></div>
+<script src="js/balanza.js"></script>
+<script src="js/comun.js"></script>
+<script src="js/pesaje.js"></script>
+</body>
+</html>
