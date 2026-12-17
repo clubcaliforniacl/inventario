@@ -65,33 +65,53 @@ class Balanza extends EventTarget {
   }
 
   async _gatt() {
+    this._conectando = true;
+    try { await this._gattConReintentos(); } finally { this._conectando = false; }
+  }
+
+  async _gattConReintentos() {
     this._estado('conectando', 'Conectando…', 'warn');
-    let timer;
+    // En Windows la primera conexión a veces se corta apenas se abre
+    // ("GATT Server is disconnected"). Se reintenta enseguida, hasta 4 veces.
+    const INTENTOS = 4;
+    for (let i = 1; ; i++) {
+      try { await this._gattUnaVez(); this.ultimoError = ''; break; }
+      catch (e) {
+        this.ultimoError = `[${e.paso || 'conectar'}] ${e.name || 'Error'}: ${e.message}` + (i > 1 ? ` (intento ${i})` : '');
+        console.warn('Balanza:', this.ultimoError, e);
+        try { if (this.device.gatt.connected) this.device.gatt.disconnect(); } catch (x) {}  // soltar para reintentar limpio
+        if (i >= INTENTOS || !this.quiereConexion || e.name === 'TimeoutError') {
+          this._estado('error', 'No conectó · ' + this.ultimoError, 'bad');
+          throw e;
+        }
+        this._estado('conectando', `Conectando… (intento ${i + 1})`, 'warn');
+        await new Promise(r => setTimeout(r, 400 * i));
+      }
+    }
+    this._estado('conectada', 'Balanza conectada', 'ok');
+  }
+
+  async _gattUnaVez() {
+    let timer, paso = 'conectar';
     const limite = new Promise((_, rej) => { timer = setTimeout(() => {
       try { this.device.gatt.disconnect(); } catch (e) {}
-      rej(new Error('La balanza no responde: ¿está apagada o conectada a otro equipo?'));
+      const e = new Error('La balanza no responde: ¿está apagada o conectada a otro equipo?'); e.name = 'TimeoutError';
+      rej(e);
     }, 10000); });
-    let paso = 'conectar';
     try {
       const srv = await Promise.race([this.device.gatt.connect(), limite]);
+      await new Promise(r => setTimeout(r, 300));   // dar tiempo a que el enlace se estabilice
+      if (!this.device.gatt.connected) { const e = new Error('Windows cortó la conexión al abrirla'); e.name = 'NetworkError'; throw e; }
       paso = 'buscar servicio FFB0';
-      const svc = await srv.getPrimaryService(Balanza.SERVICIO);
+      const svc = await Promise.race([srv.getPrimaryService(Balanza.SERVICIO), limite]);
       paso = 'buscar característica FFB2';
-      const ch = await svc.getCharacteristic(Balanza.CARACT);
+      const ch = await Promise.race([svc.getCharacteristic(Balanza.CARACT), limite]);
       ch.removeEventListener('characteristicvaluechanged', this._onPaquete);
       ch.addEventListener('characteristicvaluechanged', this._onPaquete);
       paso = 'activar notificaciones';
-      await ch.startNotifications();
-      this.ultimoError = '';
-    } catch (e) {
-      // Se guarda el paso y el error exacto para poder diagnosticar (p. ej. en Windows)
-      this.ultimoError = `[${paso}] ${e.name || 'Error'}: ${e.message}`;
-      console.warn('Balanza:', this.ultimoError, e);
-      this._estado('error', 'No conectó · ' + this.ultimoError, 'bad');
-      try { if (this.device.gatt.connected) this.device.gatt.disconnect(); } catch (x) {}  // soltar para reintentar limpio
-      throw e;
-    } finally { clearTimeout(timer); }
-    this._estado('conectada', 'Balanza conectada', 'ok');
+      await Promise.race([ch.startNotifications(), limite]);
+    } catch (e) { e.paso = e.paso || paso; throw e; }
+    finally { clearTimeout(timer); }
   }
 
   _onPaquete(e) {
@@ -106,7 +126,7 @@ class Balanza extends EventTarget {
   /** Reintenta indefinidamente mientras se quiera la conexión (la balanza se apaga sola a los ~2 min). */
   async _onDesconexion() {
     this.ultimo = null;
-    if (this._reintentando) return;
+    if (this._reintentando || this._conectando) return;   // ya hay un intento en curso
     this._reintentando = true;
     let n = 0;
     while (this.quiereConexion && this.device && !this.device.gatt.connected) {
