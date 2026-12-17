@@ -59,6 +59,13 @@ tr.inactivo td{color:#9aa0ab}
   .stack thead{display:none}.stack tr{display:grid;padding:8px 0;border-bottom:1px solid var(--line)}
   .stack td{border:0;padding:3px 0;display:flex;gap:8px}.stack td::before{content:attr(data-l);min-width:7.5em;color:var(--mut);font-size:13px}
   .stack td.num{text-align:left}
+  /* Teléfono: barra superior compacta y "Confirmar" siempre a la vista */
+  .top{position:static;gap:6px 8px;padding:8px 12px}
+  .top .brand{font-size:16px}
+  .top .chip{font-size:12px;padding:3px 8px}
+  .top select,.top button{min-height:34px;padding:4px 10px;font-size:13px}
+  #btnOk{position:sticky;bottom:10px;z-index:5;box-shadow:0 4px 16px rgba(0,0,0,.25)}
+  .peso{padding:10px}
 }
 
 /* Peso */
@@ -100,3 +107,8 @@ tr.inactivo td{color:#9aa0ab}
   .etq .cod{font-size:8pt;color:#999}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+/* Conteo de unidades (accesorios, unitarios) */
+.peso.conteo .row{gap:8px}.peso.conteo #cant{width:min(220px,36vw);font-size:clamp(44px,9vw,84px);font-weight:800;text-align:center;font-variant-numeric:tabular-nums;padding:4px 8px;min-height:auto}
+.peso.conteo .big.sec{font-size:36px;min-width:60px;padding:6px 0;line-height:1}
+.peso.conteo #cant::-webkit-inner-spin-button,.peso.conteo #cant::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.peso.conteo #cant{-moz-appearance:textfield}
+.lista h3.parte{margin:12px 0 4px;font-size:15px;padding:6px 10px;border-radius:8px;background:#111;color:#fff}.lista h3.parte:first-child{margin-top:0}

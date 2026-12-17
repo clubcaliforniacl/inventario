@@ -1,6 +1,6 @@
 /* Pantalla "Recipientes y taras" (etapa 5) */
 (() => {
-const { $, esc, g, fecha, diasDesde, llamar, aviso, ventana, confirmar } = CC;
+const { $, esc, g, esU, fecha, diasDesde, llamar, aviso, ventana, confirmar } = CC;
 const app = $('#app');
 const bal = new Balanza();
 const st = { user: null, sucursal: null, recipientes: [], inactivos: false, filtro: '', tab: 'rec', trabajadoras: [] };
@@ -63,13 +63,13 @@ function pintarRecipientes() {
   const lista = st.recipientes.filter(r => (st.inactivos || r.activo) &&
     (!st.filtro || (r.id + ' ' + r.producto).toLowerCase().includes(st.filtro.toLowerCase())));
   const activos = st.recipientes.filter(r => r.activo).length;
-  const vencidos = st.recipientes.filter(r => r.activo && diasDesde(r.fecha_verif_tara) > DIAS_VERIF).length;
+  const vencidos = st.recipientes.filter(r => r.activo && !esU(r) && diasDesde(r.fecha_verif_tara) > DIAS_VERIF).length;
   v.innerHTML = `
     <div class="row spread" style="margin-bottom:12px">
       <div><h2>Recipientes</h2><p class="mut" style="margin:2px 0 0">${activos} activos${vencidos ? ` · <span class="tag warn">${vencidos} con tara sin verificar hace más de ${DIAS_VERIF} días</span>` : ''}</p></div>
       <div class="row">
         ${sucursales().length > 1 ? `<select id="selSuc" aria-label="Sucursal">${sucursales().map(s => `<option value="${esc(s.id)}" ${s.id === st.sucursal ? 'selected' : ''}>${esc(s.nombre)}</option>`).join('')}</select>` : `<span class="tag">${esc(sucursales()[0]?.nombre || '')}</span>`}
-        ${esAdmin() ? '<button id="btnNuevo">+ Nuevo recipiente</button><button class="sec" id="btnMasiva">Carga masiva</button>' : ''}
+        ${esAdmin() ? '<button id="btnNuevo">+ Nuevo producto</button><button class="sec" id="btnMasiva">Carga masiva</button>' : ''}
         <button class="sec" id="btnEtq">Imprimir etiquetas</button>
       </div>
     </div>
@@ -84,12 +84,13 @@ function pintarRecipientes() {
         <td data-l="Orden">${esc(r.orden)}</td>
         <td data-l="Producto"><b>${esc(r.producto)}</b>${r.activo ? '' : ' <span class="tag">inactivo</span>'}</td>
         <td data-l="Código" class="mut">${esc(r.id)}</td>
-        <td data-l="Tara (g)" class="num"><b>${g(r.tara_g)}</b></td>
-        <td data-l="Verificada">${fecha(r.fecha_verif_tara)} ${d > DIAS_VERIF ? '<span class="tag warn">vencida</span>' : ''}</td>
+        ${esU(r) ? '<td data-l="Tara (g)" class="num"><span class="tag">por unidades</span></td><td data-l="Verificada" class="mut">no aplica</td>'
+          : `<td data-l="Tara (g)" class="num"><b>${g(r.tara_g)}</b></td>
+        <td data-l="Verificada">${fecha(r.fecha_verif_tara)} ${d > DIAS_VERIF ? '<span class="tag warn">vencida</span>' : ''}</td>`}
         <td><div class="row" style="gap:6px;justify-content:flex-end">
-          ${r.activo ? '<button class="sm" data-acc="verificar">Verificar tara</button>' : ''}
+          ${r.activo && !esU(r) ? '<button class="sm" data-acc="verificar">Verificar tara</button>' : ''}
           ${esAdmin() ? '<button class="sm sec" data-acc="editar">Editar</button>' : ''}
-          <button class="sm sec" data-acc="historial">Historial</button></div></td></tr>`;
+          ${esU(r) ? '' : '<button class="sm sec" data-acc="historial">Historial</button>'}</div></td></tr>`;
     }).join('') || `<tr><td colspan="6" class="mut">No hay recipientes${st.filtro ? ' que coincidan' : ''}.</td></tr>`}</tbody></table></div>`;
   const sel = $('#selSuc'); if (sel) sel.onchange = () => { st.sucursal = sel.value; cargar(); };
   $('#buscar').oninput = e => { st.filtro = e.target.value; const p = e.target.selectionStart; pintarRecipientes(); const b = $('#buscar'); b.focus(); b.setSelectionRange(p, p); };
@@ -146,20 +147,31 @@ function capturador(cont, { titulo = 'Ponga el recipiente VACÍO y limpio en la 
 function nuevoRecipiente() {
   const sigOrden = Math.max(0, ...st.recipientes.map(r => Number(r.orden) || 0)) + 1;
   let cap;
-  const v = ventana('Nuevo recipiente', `
+  const v = ventana('Nuevo producto', `
     <div class="grid2"><label>Producto<input id="nProd" placeholder="ej: Almendras"></label>
     <label>Posición en el recorrido<input id="nOrd" type="number" min="1" value="${sigOrden}"></label></div>
+    <label>Grupo (opcional, ej: Accesorios)<input id="nCat" list="nCats"></label>
+    <datalist id="nCats">${[...new Set(st.recipientes.map(x => x.categoria).filter(Boolean))].map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+    <fieldset style="border:1px solid var(--line);border-radius:10px;padding:8px 12px;display:grid;gap:4px"><legend class="mut">¿Cómo se controla?</legend>
+      <label class="row" style="font-weight:500"><input type="radio" name="nMed" value="PESO" checked style="width:20px;height:20px;min-height:auto"> Por peso, con la balanza (a granel, en recipiente)</label>
+      <label class="row" style="font-weight:500"><input type="radio" name="nMed" value="UNIDADES" style="width:20px;height:20px;min-height:auto"> Por unidades, contando (accesorios, productos unitarios)</label></fieldset>
     <div id="nCap" style="display:grid;gap:10px"></div>
-    <button id="nOk" disabled>Guardar recipiente</button>`, { alCerrar: () => cap.destruir() });
+    <button id="nOk" disabled>Guardar</button>`, { alCerrar: () => cap.destruir() });
   cap = capturador(v.el.querySelector('#nCap'));
+  const unidades = () => v.el.querySelector('input[name="nMed"]:checked').value === 'UNIDADES';
+  v.el.querySelectorAll('input[name="nMed"]').forEach(x => x.onchange = () => {
+    v.el.querySelector('#nCap').classList.toggle('hidden', unidades());
+    v.el.querySelector('#nOk').disabled = !unidades() && !cap.valor();
+  });
   v.el.querySelector('#nCap').addEventListener('tara', () => { v.el.querySelector('#nOk').disabled = false; });
   v.el.querySelector('#nOk').onclick = async e => {
     const prod = v.el.querySelector('#nProd').value.trim();
     if (!prod) return aviso('Escriba el producto', 'bad');
     e.target.disabled = true;
     try {
-      const r = await llamar('recipiente_crear', Object.assign({ producto: prod, sucursal_id: st.sucursal, orden: Number(v.el.querySelector('#nOrd').value) }, cap.valor()));
-      v.cerrar(); aviso(`${r.recipiente.producto} registrado ✔ (código ${r.recipiente.id}). Imprima su etiqueta.`, 'ok', 6000); cargar();
+      const datos = { producto: prod, sucursal_id: st.sucursal, orden: Number(v.el.querySelector('#nOrd').value), categoria: v.el.querySelector('#nCat').value.trim() };
+      const r = await llamar('recipiente_crear', Object.assign(datos, unidades() ? { medida: 'UNIDADES' } : cap.valor()));
+      v.cerrar(); aviso(`${r.recipiente.producto} registrado ✔ (código ${r.recipiente.id}).${esU(r.recipiente) ? ' Se contará por unidades.' : ' Imprima su etiqueta.'}`, 'ok', 6000); cargar();
     } catch (err) { e.target.disabled = false; manejarError(err); }
   };
 }
@@ -201,6 +213,7 @@ function cargaMasiva() {
   const cont = v.el.querySelector('#cmPaso');
   const paso1 = () => {
     cont.innerHTML = `<p style="margin:0">Pegue la lista de productos, <b>uno por línea</b>, en el orden del recorrido. Si ya conoce la tara, agréguela después de un punto y coma, ej: <code>Runtz; 138,4</code>. También acepta la columna "Para pegar" de la planilla de taras (<code>Producto; tara; grupo</code>). Para separar grupos también puede escribir una línea con <code>#</code>, ej: <code># Cannabis</code> y luego <code># Psilocibina</code>.</p>
+      <p style="margin:6px 0 0">Productos <b>por unidades</b> (accesorios, unitarios: se cuentan, no se pesan): en vez de la tara escriba <code>u</code>, ej: <code>Encendedor; u; Accesorios</code>. Si toda una sección es por unidades, puede marcarlo en el paso siguiente.</p>
       <textarea id="cmTxt" style="min-height:220px;margin-top:10px" placeholder="AK-47\nAnubis x Sunset\nBubble Gum"></textarea>
       <button id="cmSig" style="margin-top:10px">Revisar lista</button>`;
     cont.querySelector('#cmSig').onclick = () => {
@@ -209,18 +222,19 @@ function cargaMasiva() {
       cont.querySelector('#cmTxt').value.split(/\r?\n/).map(l => l.trim()).filter(Boolean).forEach(l => {
         if (l.startsWith('#')) { cat = l.replace(/^#+/, '').trim(); return; }
         const [prod, tara, grupo] = l.split(/\t|;/).map(x => x.trim());
-        const n = tara ? Number(tara.replace(',', '.')) : NaN;
-        filas.push({ producto: prod, categoria: grupo || cat, tara_g: isNaN(n) ? '' : n, metodo: 'MANUAL' });
+        const u = /^u(nidades?)?$/i.test(tara || '');
+        const n = tara && !u ? Number(tara.replace(',', '.')) : NaN;
+        filas.push({ producto: prod, categoria: grupo || cat, tara_g: isNaN(n) ? '' : n, metodo: 'MANUAL', medida: u ? 'UNIDADES' : 'PESO' });
       });
       if (!filas.length) return aviso('Pegue al menos un producto', 'bad');
       paso2();
     };
   };
-  const valida = f => f.producto && Number(f.tara_g) >= 50 && Number(f.tara_g) <= 400;
+  const valida = f => f.producto && (f.medida === 'UNIDADES' || (f.tara_g !== '' && Number(f.tara_g) >= 50 && Number(f.tara_g) <= 400));
   const paso2 = () => {
-    cont.innerHTML = `<p style="margin:0">Registre la tara de cada recipiente <b>vacío</b>: escríbala o ponga el recipiente vacío en la balanza y toque <b>Balanza</b> en su fila.</p>
+    cont.innerHTML = `<p style="margin:0">Registre la tara de cada recipiente <b>vacío</b>: escríbala o ponga el recipiente vacío en la balanza y toque <b>Balanza</b> en su fila. Marque <b>Unidades</b> en los productos que se cuentan (no llevan tara).</p>
       <div class="row" style="margin:10px 0"><span class="chip" id="cmPeso">Balanza: —</span>${bal.conectada ? '' : '<button class="sm" id="cmCon">Conectar balanza</button>'}</div>
-      <div class="scroll"><table><thead><tr><th>#</th><th>Producto</th><th>Grupo</th><th>Tara (g)</th><th></th><th></th></tr></thead><tbody id="cmT"></tbody></table></div>
+      <div class="scroll"><table><thead><tr><th>#</th><th>Producto</th><th>Grupo</th><th>Unidades</th><th>Tara (g)</th><th></th><th></th></tr></thead><tbody id="cmT"></tbody></table></div>
       <p id="cmMsg" class="mut"></p>
       <div class="row"><button id="cmOk"></button><button class="sec" id="cmAtras">Volver a la lista</button></div>`;
     const tb = cont.querySelector('#cmT');
@@ -228,19 +242,21 @@ function cargaMasiva() {
       tb.innerHTML = filas.map((f, i) => `<tr data-i="${i}"><td>${i + 1}</td>
         <td><input data-k="producto" value="${esc(f.producto)}" style="width:100%;min-width:160px"></td>
         <td class="mut">${esc(f.categoria || '—')}</td>
-        <td><input data-k="tara_g" type="number" step="0.01" inputmode="decimal" value="${f.tara_g === '' ? '' : f.tara_g}" style="width:120px;${f.tara_g !== '' && !valida(f) ? 'border-color:var(--bad)' : ''}"></td>
-        <td><button class="sm ok" data-cap>Balanza</button> ${f.metodo === 'BLUETOOTH' ? '<span class="tag ok">balanza</span>' : f.tara_g !== '' ? '<span class="tag warn">manual</span>' : ''}</td>
+        <td><input data-k="medida" type="checkbox" ${f.medida === 'UNIDADES' ? 'checked' : ''} aria-label="Se cuenta por unidades" style="width:22px;height:22px;min-height:auto"></td>
+        ${f.medida === 'UNIDADES' ? '<td colspan="2" class="mut">se cuenta, sin tara</td>' : `<td><input data-k="tara_g" type="number" step="0.01" inputmode="decimal" value="${f.tara_g === '' ? '' : f.tara_g}" style="width:120px;${f.tara_g !== '' && !valida(f) ? 'border-color:var(--bad)' : ''}"></td>
+        <td><button class="sm ok" data-cap>Balanza</button> ${f.metodo === 'BLUETOOTH' ? '<span class="tag ok">balanza</span>' : f.tara_g !== '' ? '<span class="tag warn">manual</span>' : ''}</td>`}
         <td><button class="sm sec" data-del aria-label="Quitar">✕</button></td></tr>`).join('');
       estado();
     };
     const estado = () => {
       const ok = filas.filter(valida).length;
-      const b = cont.querySelector('#cmOk'); b.textContent = `Crear ${filas.length} recipientes`; b.disabled = ok !== filas.length;
+      const b = cont.querySelector('#cmOk'); b.textContent = `Crear ${filas.length} productos`; b.disabled = ok !== filas.length;
       cont.querySelector('#cmMsg').textContent = ok === filas.length ? 'Todo listo.' : `Faltan ${filas.length - ok} taras válidas (entre 50 y 400 g).`;
     };
     tb.addEventListener('input', e => {
       const tr = e.target.closest('tr'), f = filas[+tr.dataset.i], k = e.target.dataset.k;
       if (k === 'producto') f.producto = e.target.value.trim();
+      if (k === 'medida') { f.medida = e.target.checked ? 'UNIDADES' : 'PESO'; pintarFilas(); return; }
       if (k === 'tara_g') { f.tara_g = e.target.value === '' ? '' : Number(e.target.value); f.metodo = 'MANUAL'; f.paquete_hex = ''; e.target.style.borderColor = f.tara_g !== '' && !valida(f) ? 'var(--bad)' : ''; }
       estado();
     });
@@ -267,7 +283,7 @@ function cargaMasiva() {
       e.target.disabled = true;
       try {
         const r = await llamar('recipientes_cargar', { sucursal_id: st.sucursal, items: filas });
-        v.cerrar(); aviso(`${r.creados.length} recipientes creados ✔ Ya puede imprimir las etiquetas.`, 'ok', 6000); cargar();
+        v.cerrar(); aviso(`${r.creados.length} productos creados ✔ Ya puede imprimir las etiquetas.`, 'ok', 6000); cargar();
       } catch (err) { e.target.disabled = false; cont.querySelector('#cmMsg').textContent = err.message; aviso('No se creó ninguno: revise los errores', 'bad'); }
     };
     pintarFilas();
@@ -309,7 +325,7 @@ async function verHistorial(r) {
 function imprimirEtiquetas() {
   const lista = st.recipientes.filter(r => r.activo);
     // Etiqueta: el producto es lo principal; código y tara van muy pequeños (uso interno)
-  $('#etiquetas').innerHTML = lista.map(r => `<div class="etq"><span class="marca">Club California</span><span class="prod">${esc(r.producto)}</span><span class="cod">${esc(r.id)} · tara ${g(r.tara_g)} g</span></div>`).join('');
+  $('#etiquetas').innerHTML = lista.map(r => `<div class="etq"><span class="marca">Club California</span><span class="prod">${esc(r.producto)}</span><span class="cod">${esc(r.id)} · ${esU(r) ? 'por unidades' : 'tara ' + g(r.tara_g) + ' g'}</span></div>`).join('');
   window.print();
 }
 

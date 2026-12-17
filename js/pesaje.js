@@ -1,6 +1,6 @@
 /* Pantalla de pesaje para las trabajadoras (etapa 6) */
 (() => {
-const { $, esc, g, fecha, llamar, aviso, ventana, confirmar } = CC;
+const { $, esc, g, esU, cant, fecha, llamar, aviso, ventana, confirmar } = CC;
 const app = $('#app');
 const bal = new Balanza();
 const K_COLA = 'cc_cola', K_RECH = 'cc_rechazados', K_ACTIVO = 'cc_proc_activo', K_EST = 'cc_estado_';
@@ -109,6 +109,7 @@ async function cargarEstado(procId) {
 }
 
 async function pantallaInicio() {
+  pantallaEncendida(false);
   st.vista = 'inicio'; st.proc = null; st.pesados = {};
   app.innerHTML = '<main><p class="mut">Cargando…</p></main>';
   try { st.est = await cargarEstado(); } catch (e) { return errorFatal(e); }
@@ -117,13 +118,13 @@ async function pantallaInicio() {
   const hoy = new Date(st.est.fecha + 'T12:00:00').toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' });
   app.innerHTML = `<main>
     <section class="card" style="display:grid;gap:14px">
-      <div><h1>Hola, ${esc(st.user.nombre)}</h1><p class="mut" style="margin:2px 0 0;text-transform:capitalize">${esc(hoy)} · ${st.est.recipientes.length} recipientes</p></div>
+      <div><h1>Hola, ${esc(st.user.nombre)}</h1><p class="mut" style="margin:2px 0 0">${esc(hoy.charAt(0).toUpperCase() + hoy.slice(1))} · ${partes().u.length ? `<b>1)</b> pesar ${partes().p.length} envases con la balanza · <b>2)</b> contar ${partes().u.length} productos por unidades` : `${st.est.recipientes.length} recipientes`}</p></div>
       ${sec.length ? `<div class="seq">${sec.map((s, i) => {
         const p = s.procedimiento;
         const cls = s.estado === 'PENDIENTE' ? (i === sig ? 'sig' : '') : s.estado === 'EN_CURSO' ? 'curso' : 'hecho';
         const det = s.estado === 'PENDIENTE' ? (i === sig ? 'Siguiente' : 'Pendiente')
-          : s.estado === 'EN_CURSO' ? `En curso · ${esc(p.trabajadora)}`
-          : `✔ ${esc(p.trabajadora)} · ${fecha(p.fin).slice(-5)} · ${p.pesados}/${p.total_recipientes}${s.estado === 'INCOMPLETO' ? ' · incompleto' : ''}`;
+          : s.estado === 'EN_CURSO' ? `En curso · iniciado por ${esc(p.trabajadora)}`
+          : `✔ ${esc(p.participantes_nombres || p.trabajadora)} · ${fecha(p.fin).slice(-5)} · ${p.pesados}/${p.total_recipientes}${s.estado === 'INCOMPLETO' ? ' · incompleto' : ''}`;
         return `<button class="paso ${cls}" data-i="${i}"><b>${nombreProc(s.tipo, s.turno)}</b><span>${det}</span></button>`;
       }).join('')}</div>` : '<p>Hoy no hay procedimientos programados.</p>'}
       ${sig >= 0 ? `<button class="big" id="btnSig">${sec[sig].estado === 'EN_CURSO' ? 'Continuar' : 'Comenzar'} ${nombreProc(sec[sig].tipo, sec[sig].turno)}</button>` : sec.length ? '<p class="aviso ok">Todos los procedimientos de hoy están hechos ✔</p>' : ''}
@@ -131,12 +132,41 @@ async function pantallaInicio() {
     </section>
     <p class="mut" style="text-align:center"><a href="recipientes.html">Recipientes y taras</a>${st.user.rol === 'ADMIN' ? ' · <a href="panel.html">Panel administrativo</a>' : ''}</p></main>`;
   const b = $('#btnSig'); if (b) b.onclick = () => comenzar(sec[sig]);
+  // Traspaso de turno: la apertura siguiente puede copiar el cierre recién terminado
+  const ant = sig > 0 ? sec[sig - 1] : null;
+  if (sig >= 0 && sec[sig].tipo === 'APERTURA' && sec[sig].estado === 'PENDIENTE' && ant && ant.tipo === 'CIERRE' && ant.estado === 'COMPLETO' && b) {
+    b.insertAdjacentHTML('afterend', `<button class="sec" id="btnTras">Traspaso de turno: usar el ${nombreProc(ant.tipo, ant.turno)} (sin pesar)</button>`);
+    $('#btnTras').onclick = () => traspaso(sec[sig], ant);
+  }
   app.querySelector('.seq')?.addEventListener('click', async e => {
     const el = e.target.closest('[data-i]'); if (!el) return;
     const s = sec[+el.dataset.i];
     if ((s.estado === 'COMPLETO' || s.estado === 'INCOMPLETO') && !(await confirmar(nombreProc(s.tipo, s.turno) + ' ya se hizo', '¿Quiere hacerlo de nuevo? Se registrará como un procedimiento adicional.', { si: 'Hacer de nuevo' }))) return;
     comenzar(s);
   });
+}
+
+/** Ventana de traspaso: firman las dos personas presentes (la de la sesión y una segunda con su PIN). */
+function traspaso(s, ant) {
+  const quien = ant.procedimiento ? ant.procedimiento.trabajadora : '';
+  const otras = CC.catalogo.trabajadoras.filter(t => t.id !== st.user.id && (t.rol === 'ADMIN' || t.sucursales.includes(st.suc)));
+  const v = ventana('Traspaso de turno', `
+    <p style="margin:0">La <b>${nombreProc(s.tipo, s.turno)}</b> tomará los valores del <b>${nombreProc(ant.tipo, ant.turno)}</b>${quien ? ` hecho por <b>${esc(quien)}</b>` : ''}, sin pesar.</p>
+    <p class="aviso warn" style="margin:0">Úselo solo si las dos personas están presentes y <b>no hubo movimiento</b> desde el cierre.</p>
+    <label>Segunda persona (la otra que está presente)<select id="trQ">${otras.map(t => `<option value="${esc(t.id)}" ${t.nombre === quien ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label>
+    <label>PIN de la segunda persona<input id="trP" type="password" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+    <label>Observación (opcional)<input id="trO" maxlength="200"></label>
+    <button class="big ok" id="trOk">Aprobar traspaso</button>`);
+  v.el.querySelector('#trOk').onclick = async e => {
+    const pin = v.el.querySelector('#trP').value;
+    if (!/^\d{4}$/.test(pin)) return aviso('Ingrese el PIN de 4 dígitos de la segunda persona', 'bad');
+    e.target.disabled = true;
+    try {
+      await llamar('procedimiento_traspasar', { id: uuid(), sucursal_id: st.suc, tipo: s.tipo, turno: s.turno,
+        co_trabajadora_id: v.el.querySelector('#trQ').value, co_pin: pin, observaciones: v.el.querySelector('#trO').value.trim() });
+      v.cerrar(); aviso(nombreProc(s.tipo, s.turno) + ' registrada por traspaso ✔', 'ok', 4000); pantallaInicio();
+    } catch (err) { e.target.disabled = false; aviso(err.message, 'bad', 7000); }
+  };
 }
 
 function errorFatal(e) {
@@ -154,7 +184,7 @@ async function comenzar(s) {
       const e = await cargarEstado(st.proc.id);
       st.est = e;
       (e.pesajes || []).forEach(p => { st.pesados[p.recipiente_id] = Object.assign({ enviado: true }, p); });
-      if (st.proc.trabajadora_id !== st.user.id) aviso(`Continúa el procedimiento iniciado por ${st.proc.trabajadora}`, 'warn', 6000);
+      if (st.proc.trabajadora_id !== st.user.id) aviso(`Continúa lo que dejó ${st.proc.trabajadora}: ${Object.keys(st.pesados).length} ya registrados. Haga solo lo que falta.`, 'warn', 7000);
     }
   } catch (e) {
     if (e.codigo !== 'RED') return aviso(e.message, 'bad', 6000);
@@ -169,6 +199,8 @@ async function comenzar(s) {
 function guardarActivo() { if (st.proc) jset(K_ACTIVO, { proc: st.proc, pesados: st.pesados, est: st.est }); }
 const recs = () => st.est.recipientes;
 const pendientes = () => recs().filter(r => !st.pesados[r.id]);
+/** Parte 1: lo que se pesa (p). Parte 2: lo que se cuenta (u). */
+const partes = () => ({ p: recs().filter(r => !esU(r)), u: recs().filter(esU) });
 function siguiente(desde) {
   const l = recs(), i0 = l.findIndex(r => r.id === desde);
   for (let k = 1; k <= l.length; k++) { const r = l[(i0 + k) % l.length]; if (!st.pesados[r.id]) return r.id; }
@@ -177,6 +209,11 @@ function siguiente(desde) {
 
 /** Misma regla que alertas_() del servidor. */
 function alertas(bruto, r) {
+  if (esU(r)) {  // conteo: tolerancia 0, sin tara
+    const a = [], b = base(r), n = Number(bruto);
+    if (b) { const dif = n - b.neto; if (st.proc.tipo === 'APERTURA' && b.tipo === 'CIERRE') { if (dif !== 0) a.push('DIF_VS_CIERRE'); } else if (dif > 0) a.push('AUMENTO'); }
+    return { neto: n, alerta: a.join(',') };
+  }
   const a = [], tara = Number(r.tara_g), neto = Math.round((bruto - tara) * 100) / 100, cfg = st.est.config;
   if (bruto < 0) a.push('NEGATIVO'); else if (bruto < tara - 1) a.push('BRUTO_MENOR_TARA');
   const b = base(r);
@@ -204,15 +241,17 @@ const GRAVE = a => /NEGATIVO|BRUTO_MENOR_TARA/.test(a);
 
 function irPesaje() {
   st.vista = 'pesaje';
+  pantallaEncendida(true);
   st.actual = st.actual && recs().some(r => r.id === st.actual) ? st.actual : (pendientes()[0] || recs()[0]).id;
   guardarActivo();
-  if (!st.ceroOk) return pantallaCero();
+  // La verificación de cero solo hace falta si queda algo por pesar (quien continúa solo a contar no usa la balanza)
+  if (!st.ceroOk && partes().p.some(r => !st.pesados[r.id])) return pantallaCero();
   app.innerHTML = `<main>
     <div class="card row spread"><div><h2>${nombreProc(st.proc.tipo, st.proc.turno)}</h2><p class="mut" style="margin:0" id="prog"></p></div>
       <div style="flex:1;min-width:160px;max-width:420px"><div class="barra"><i id="barra"></i></div></div>
       <button class="sec" id="btnFin">Terminar…</button></div>
     <div class="pesaje">
-      <aside class="card"><h3 style="margin-bottom:8px">Recipientes</h3><div class="lista" id="lista"></div></aside>
+      <aside class="card"><h3 style="margin-bottom:8px">Productos</h3><div class="lista" id="lista"></div></aside>
       <section class="card actual" style="display:grid;gap:14px" id="actual"></section>
     </div></main>`;
   $('#btnFin').onclick = terminar;
@@ -222,25 +261,29 @@ function irPesaje() {
 
 function pintarLista() {
   const l = $('#lista'); if (!l) return;
-  let cat = null;
+  let cat = null, parte = null;
+  const dos = partes().u.length > 0;
   l.innerHTML = recs().map(r => {
     const p = st.pesados[r.id];
-    const cab = (r.categoria || '') !== cat ? (cat = r.categoria || '', cat ? `<h4 style="margin:10px 0 2px;font-size:13px;color:var(--mut)">${esc(cat)}</h4>` : '') : '';
+    let cab = '';
+    if (dos && esU(r) !== parte) { parte = esU(r); cat = null; cab = `<h3 class="parte">${parte ? '2 · Contar unidades' : '1 · Pesar con balanza'}</h3>`; }
+    cab += (r.categoria || '') !== cat ? (cat = r.categoria || '', cat ? `<h4 style="margin:10px 0 2px;font-size:13px;color:var(--mut)">${esc(cat)}</h4>` : '') : '';
     return cab + `<button data-id="${esc(r.id)}" class="${r.id === st.actual ? 'act' : ''} ${p ? (p.alerta ? 'al' : 'ok') : ''}">
-      <span class="ic">${p ? (p.alerta ? '!' : '✔') : ''}</span><span><b>${esc(r.producto)}</b> <span class="mut" style="font-size:12px">${esc(r.id)}</span></span><small>${p ? g(p.neto_g, 1) + ' g' : ''}</small></button>`;
+      <span class="ic">${p ? (p.alerta ? '!' : p.metodo === 'SIN_MOVIMIENTO' ? '=' : '✔') : ''}</span><span><b>${esc(r.producto)}</b> <span class="mut" style="font-size:12px">${esc(r.id)}</span></span><small>${p ? cant(p.neto_g, esU(r), 1) : esU(r) ? 'contar' : ''}</small></button>`;
   }).join('');
-  const n = recs().length - pendientes().length;
-  $('#prog').textContent = `${n} de ${recs().length} pesados`;
+  const n = recs().length - pendientes().length, P = partes(), hechos = l => l.filter(r => st.pesados[r.id]).length;
+  $('#prog').textContent = P.u.length ? `1) Pesados ${hechos(P.p)} de ${P.p.length} · 2) Contados ${hechos(P.u)} de ${P.u.length}` : `${n} de ${recs().length} registrados`;
   $('#barra').style.width = (100 * n / recs().length) + '%';
   l.querySelector('.act')?.scrollIntoView({ block: 'nearest' });
 }
 
 function pintarActual() {
   const r = recs().find(x => x.id === st.actual), p = st.pesados[r.id], b = base(r);
+  if (esU(r)) return pintarConteo(r, p, b);
   $('#actual').innerHTML = `
-    <div class="row spread"><div><p class="mut" style="margin:0">Recipiente ${recs().indexOf(r) + 1} de ${recs().length}</p>
+    <div class="row spread"><div><p class="mut" style="margin:0">${partes().u.length ? `<b>Parte 1 · Pesar</b> · ${partes().p.indexOf(r) + 1} de ${partes().p.length}` : `Recipiente ${recs().indexOf(r) + 1} de ${recs().length}`}</p>
       <h2>${esc(r.producto)}</h2><p class="mut" style="margin:2px 0 0">${esc(r.id)}${r.categoria ? ' · ' + esc(r.categoria) : ''}</p></div>
-      <div class="row"><button class="sec sm" id="btnMan">Ingresar a mano</button><button class="sec sm" id="btnSalta">Saltar ›</button></div></div>
+      <div class="row">${b ? `<button class="sec sm" id="btnSM" title="No se vendió: repite ${g(b.neto)} g">Sin movimiento</button>` : ''}<button class="sec sm" id="btnMan">Ingresar a mano</button><button class="sec sm" id="btnSalta">Saltar ›</button></div></div>
     ${p ? `<p class="aviso warn" style="margin:0">Ya pesado: ${g(p.neto_g)} g neto. Si lo pesa de nuevo se registrará como <b>corrección</b>.</p>` : ''}
     <div class="peso" id="pv"><div class="valor" id="vBruto">—<small>g</small></div><span class="chip" id="vEst"></span></div>
     <div class="cuenta"><div><span>Peso total</span><b id="cB">—</b></div><div><span>− Recipiente (tara)</span><b>${g(r.tara_g)}</b></div><div class="neto"><span>= Producto (neto)</span><b id="cN">—</b></div></div>
@@ -250,8 +293,58 @@ function pintarActual() {
     <button class="big ok" id="btnOk" disabled>Confirmar</button>`;
   $('#btnOk').onclick = confirmarPeso;
   $('#btnMan').onclick = manual;
+  if ($('#btnSM')) $('#btnSM').onclick = () => sinMovimiento(r);
   $('#btnSalta').onclick = () => { st.actual = siguiente(r.id) || r.id; pintarActual(); pintarLista(); };
   refrescar();
+}
+
+/** Productos por unidades: se cuentan a mano (sin balanza). */
+function pintarConteo(r, p, b) {
+  $('#actual').innerHTML = `
+    <div class="row spread"><div><p class="mut" style="margin:0"><b>Parte 2 · Contar unidades</b> · ${partes().u.indexOf(r) + 1} de ${partes().u.length}</p>
+      <h2>${esc(r.producto)}</h2><p class="mut" style="margin:2px 0 0">${esc(r.id)}${r.categoria ? ' · ' + esc(r.categoria) : ''}</p></div>
+      <div class="row">${b ? `<button class="sec sm" id="btnSM" title="No se vendió: repite ${cant(b.neto, true)}">Sin movimiento</button>` : ''}<button class="sec sm" id="btnSalta">Saltar ›</button></div></div>
+    ${!p && partes().p.some(x => !st.pesados[x.id]) ? `<p class="aviso" style="margin:0">Primero termine de <b>pesar</b>: faltan ${partes().p.filter(x => !st.pesados[x.id]).length} envases. Puede contar ahora si lo prefiere.</p>` : ''}
+    ${p ? `<p class="aviso warn" style="margin:0">Ya contado: ${cant(p.neto_g, true)}. Si lo registra de nuevo quedará como <b>corrección</b>.</p>` : ''}
+    <div class="peso conteo" id="pv"><span class="chip">Cuente las unidades y escriba el total</span>
+      <div class="row" style="justify-content:center;flex-wrap:nowrap">
+        <button class="big sec" id="cMenos" aria-label="Una menos">−</button>
+        <input id="cant" type="number" inputmode="numeric" min="0" step="1" placeholder="0" aria-label="Unidades">
+        <button class="big sec" id="cMas" aria-label="Una más">+</button></div></div>
+    <p class="mut" style="margin:0">${b ? `Anterior (${nombreProc(b.tipo, b.turno)}, ${fecha(b.fecha)}): <b>${cant(b.neto, true)}</b> · diferencia <b id="cD">—</b>` : 'Sin conteo anterior'}</p>
+    <div id="vAl"></div>
+    <input id="nota" placeholder="Nota (opcional), ej: llegó reposición" maxlength="200">
+    <button class="big ok" id="btnOk" disabled>Confirmar</button>`;
+  const inp = $('#cant');
+  const leer = () => { const v = inp.value.trim(); const n = Number(v); return v !== '' && Number.isInteger(n) && n >= 0 && n <= 100000 ? n : null; };
+  const act = () => {
+    const n = leer(), ok = $('#btnOk'), cD = $('#cD');
+    if (n === null) { ok.disabled = true; ok.textContent = 'Confirmar'; $('#vAl').innerHTML = ''; if (cD) cD.textContent = '—'; $('#pv').className = 'peso conteo'; return; }
+    const calc = alertas(n, r);
+    if (cD) cD.textContent = (n - b.neto >= 0 ? '+' : '') + (n - b.neto) + ' u';
+    $('#vAl').innerHTML = calc.alerta ? calc.alerta.split(',').map(a => `<p class="aviso warn" style="margin:0">${esc(TXT_ALERTA_U[a] || TXT_ALERTA[a])}</p>`).join('') : '';
+    $('#pv').className = 'peso conteo ' + (calc.alerta ? 'midiendo' : 'estable');
+    ok.disabled = false; ok.textContent = `Confirmar ${cant(n, true)}`;
+  };
+  const sumar = d => { inp.value = Math.max(0, (leer() ?? 0) + d); act(); };
+  inp.oninput = act;
+  $('#cMenos').onclick = () => sumar(-1);
+  $('#cMas').onclick = () => sumar(1);
+  $('#btnOk').onclick = confirmarConteo;
+  if ($('#btnSM')) $('#btnSM').onclick = () => sinMovimiento(r);
+  $('#btnSalta').onclick = () => { st.actual = siguiente(r.id) || r.id; pintarActual(); pintarLista(); };
+  if (matchMedia('(min-width: 640px)').matches) inp.focus();
+}
+const TXT_ALERTA_U = {
+  DIF_VS_CIERRE: 'No coincide con el conteo del cierre anterior. Cuente de nuevo; si es correcto, confirme y agregue una nota.',
+  AUMENTO: 'Hay más unidades que en el conteo anterior. Si llegó reposición, confirme y agregue una nota.'
+};
+
+async function confirmarConteo() {
+  const r = recs().find(x => x.id === st.actual), v = $('#cant').value.trim(), n = Number(v);
+  if (v === '' || !Number.isInteger(n) || n < 0) return aviso('Escriba la cantidad de unidades (número entero)', 'bad');
+  const corr = await motivoCorreccion(r); if (corr === false) return;
+  registrar(r, { cantidad: n, bruto_g: n, metodo: 'CONTEO', observacion: $('#nota').value.trim() }, corr);
 }
 
 function refrescar() {
@@ -285,6 +378,7 @@ document.addEventListener('keydown', e => {
 
 async function confirmarPeso() {
   const r = recs().find(x => x.id === st.actual), u = bal.ultimo;
+  if (esU(r)) return confirmarConteo();
   if (!u || !u.estable || !st.armado || u.g < MIN_G) return;
   const calc = alertas(u.g, r);
   let nota = $('#nota').value.trim();
@@ -297,7 +391,7 @@ async function confirmarPeso() {
 async function motivoCorreccion(r) {
   const prev = st.pesados[r.id]; if (!prev) return null;
   return new Promise(ok => {
-    const v = ventana('Corregir ' + r.producto, `<p style="margin:0">Ya se registró ${g(prev.neto_g)} g. El registro anterior se conserva y este lo reemplaza.</p>
+    const v = ventana('Corregir ' + r.producto, `<p style="margin:0">Ya se registró ${cant(prev.neto_g, esU(r))}. El registro anterior se conserva y este lo reemplaza.</p>
       <label>Motivo de la corrección<input id="mc" placeholder="ej: se pesó con la tapa abierta"></label><button id="mcOk">Registrar corrección</button>`, { alCerrar: () => ok(false) });
     v.el.querySelector('#mcOk').onclick = () => { const m = v.el.querySelector('#mc').value.trim(); if (!m) return aviso('Indique el motivo', 'bad'); v.el.remove(); ok({ reemplaza_id: prev.id, motivo_correccion: m }); };
   });
@@ -306,13 +400,36 @@ async function motivoCorreccion(r) {
 function registrar(r, d, corr) {
   const calc = alertas(d.bruto_g, r);
   const p = Object.assign({ id: uuid(), procedimiento_id: st.proc.id, recipiente_id: r.id, fecha_hora: new Date().toISOString() }, d, corr || {});
-  st.pesados[r.id] = Object.assign({}, p, { neto_g: calc.neto, tara_g: r.tara_g, alerta: calc.alerta });
+  st.pesados[r.id] = Object.assign({}, p, { neto_g: calc.neto, tara_g: esU(r) ? 0 : r.tara_g, alerta: calc.alerta });
   guardarActivo(); CC.tocarSesion();
   encolar('pesajes_guardar', p);
-  aviso(`${r.producto} · ${g(calc.neto)} g ✔`, 'ok', 1800);
+  const P = partes(), finPeso = !esU(r) && P.u.length && P.p.every(x => st.pesados[x.id]) && P.u.some(x => !st.pesados[x.id]);
+  if (finPeso) aviso('✔ Parte 1 terminada: todo pesado. Ahora Parte 2: contar las unidades (no se usa la balanza).', 'ok', 6000);
+  else aviso(`${r.producto} · ${cant(calc.neto, esU(r))} ✔`, 'ok', 1800);
   st.actual = siguiente(r.id) || r.id;
   pintarActual(); pintarLista();
   if (!pendientes().length) setTimeout(terminar, 600);
+}
+
+/** "Sin movimiento": el producto no se vendió desde el último pesaje; se repite su contenido (el servidor lo recalcula). */
+async function sinMovimiento(r) {
+  const b = base(r); if (!b) return;
+  const corr = await motivoCorreccion(r); if (corr === false) return;
+  registrar(r, sinMovDatos(r, b), corr);
+}
+const sinMovDatos = (r, b) => ({ bruto_g: esU(r) ? b.neto : Math.round((b.neto + Number(r.tara_g)) * 100) / 100, metodo: 'SIN_MOVIMIENTO', observacion: 'Sin movimiento: repite ' + nombreProc(b.tipo, b.turno) });
+
+/** Marca varios pendientes de una vez como sin movimiento (desde la ventana Terminar). */
+function sinMovimientoVarios(lista) {
+  lista.forEach(r => {
+    const d = sinMovDatos(r, base(r)), calc = alertas(d.bruto_g, r);
+    const p = Object.assign({ id: uuid(), procedimiento_id: st.proc.id, recipiente_id: r.id, fecha_hora: new Date().toISOString() }, d);
+    st.pesados[r.id] = Object.assign({}, p, { neto_g: calc.neto, tara_g: esU(r) ? 0 : r.tara_g, alerta: '' });
+    encolar('pesajes_guardar', p);
+  });
+  guardarActivo(); CC.tocarSesion();
+  aviso(`${lista.length} marcados sin movimiento ✔`, 'ok', 2500);
+  pintarActual(); pintarLista();
 }
 
 function manual() {
@@ -329,6 +446,21 @@ function manual() {
     registrar(r, { bruto_g: n, metodo: 'MANUAL', observacion: nota }, corr);
   };
 }
+
+/* ================= Pantalla encendida (Android) =================
+   Si la pantalla se apaga, Chrome suspende la página y se corta la balanza.
+   Mientras se pesa se pide mantenerla encendida (Screen Wake Lock). */
+let wake = null, quiereWake = false;
+async function pantallaEncendida(si) {
+  quiereWake = si;
+  try {
+    if (si && !wake && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+      wake = await navigator.wakeLock.request('screen');
+      wake.addEventListener('release', () => { wake = null; });
+    } else if (!si && wake) { await wake.release(); wake = null; }
+  } catch (e) { /* no disponible: se sigue igual */ }
+}
+document.addEventListener('visibilitychange', () => { if (quiereWake && document.visibilityState === 'visible') pantallaEncendida(true); });
 
 /* ================= Verificación de cero ================= */
 function pantallaCero() {
@@ -361,19 +493,48 @@ function pintarCero() {
   $('#zOk').classList.toggle('hidden', !ok);
 }
 
+/* ================= Entregar (procedimiento compartido) ================= */
+function entregar(faltan, hechos) {
+  encolar('procedimiento_entregar', { id: st.proc.id });
+  localStorage.removeItem(K_ACTIVO);
+  st.vista = 'fin'; pantallaEncendida(false);
+  const nom = nombreProc(st.proc.tipo, st.proc.turno);
+  app.innerHTML = `<main><section class="card" style="display:grid;gap:14px;max-width:560px;margin:40px auto;text-align:center">
+    <h1>${nom}: queda en curso</h1>
+    <p>Usted registró <b>${hechos}</b>. Quedan <b>${faltan}</b> para quien sigue.</p>
+    <p class="aviso" style="margin:0;text-align:left">La vendedora entra con <b>su nombre y PIN</b> y toca <b>Continuar ${nom}</b>. Verá lo que usted ya registró (no se repite) y solo hace lo que falta. Ella lo termina.</p>
+    <p class="mut" id="finCola"></p><button class="big" id="fSalir">Cerrar sesión</button></section></main>`;
+  const fc = () => { const n = cola().length; const el = $('#finCola'); if (el) el.textContent = n ? `Enviando ${n} registros… no cierre esta ventana hasta que diga "Todo enviado".` : 'Todo enviado ✔'; };
+  fc(); const t = setInterval(() => { if (!$('#finCola')) return clearInterval(t); fc(); }, 1000);
+  $('#fSalir').onclick = () => { CC.cerrarSesion(); location.reload(); };
+}
+
 /* ================= Término ================= */
 function terminar() {
   if (document.querySelector('.modal')) return;
   const faltan = pendientes(), ps = Object.values(st.pesados);
-  const man = ps.filter(p => p.metodo === 'MANUAL').length, al = ps.filter(p => p.alerta);
+  const man = ps.filter(p => p.metodo === 'MANUAL').length, al = ps.filter(p => p.alerta), sm = ps.filter(p => p.metodo === 'SIN_MOVIMIENTO').length;
+  const faltanConBase = faltan.filter(r => base(r));
   const min = Math.round((Date.now() - (st.proc.t0 || Date.now())) / 60000);
   const v = ventana('Terminar ' + nombreProc(st.proc.tipo, st.proc.turno), `
-    <div class="cuenta"><div><span>Pesados</span><b>${ps.length}/${recs().length}</b></div><div><span>Manuales</span><b>${man}</b></div><div><span>Con alerta</span><b>${al.length}</b></div></div>
-    ${faltan.length ? `<p class="aviso warn" style="margin:0">Faltan ${faltan.length}: ${faltan.map(r => esc(r.producto)).join(', ')}. Indique el motivo en observaciones.</p>` : '<p class="aviso ok" style="margin:0">Todos los recipientes pesados ✔</p>'}
+    <div class="cuenta"><div><span>Registrados</span><b>${ps.length}/${recs().length}</b></div><div><span>Sin movimiento</span><b>${sm}</b></div><div><span>Manuales</span><b>${man}</b></div><div><span>Con alerta</span><b>${al.length}</b></div></div>
+    ${faltanConBase.length ? `<div class="aviso" style="margin:0;display:grid;gap:8px"><span>Si ${faltanConBase.length === faltan.length ? 'los que faltan' : faltanConBase.length + ' de los que faltan'} <b>no se vendieron</b> desde el último pesaje, puede marcarlos sin pesar.</span>
+      <button class="sec" id="tSM">Marcar ${faltanConBase.length} como sin movimiento</button></div>` : ''}
+    ${faltan.length ? `<div class="aviso" style="margin:0;display:grid;gap:8px"><span><b>¿Otra persona sigue?</b> Si usted hizo una parte (ej. las cepas) y la vendedora continúa con el resto, deje el procedimiento <b>en curso</b>: no hace falta explicar los que faltan.</span>
+      <button class="ok" id="tEnt">Dejar los ${faltan.length} restantes para quien sigue</button></div>` : ''}
+    ${faltan.length ? `<p class="aviso warn" style="margin:0">Faltan ${faltan.length}: ${faltan.map(r => esc(r.producto)).join(', ')}. Si nadie más los hará, indique el motivo en observaciones.</p>` : '<p class="aviso ok" style="margin:0">Todos los recipientes pesados ✔</p>'}
     ${al.length ? `<p class="mut" style="margin:0">Con alerta: ${al.map(p => esc((recs().find(r => r.id === p.recipiente_id) || {}).producto || p.recipiente_id)).join(', ')}</p>` : ''}
     <label>Observaciones${faltan.length ? ' (obligatorio)' : ' (opcional)'}<textarea id="tObs" placeholder="ej: se repuso almendras a mitad de turno"></textarea></label>
     <p class="mut" style="margin:0">Tiempo de esta sesión: ${min} min</p>
     <div class="row"><button class="big ok" id="tOk">Terminar procedimiento</button>${faltan.length ? '<button class="sec" data-cerrar>Seguir pesando</button>' : ''}</div>`);
+  const tEnt = v.el.querySelector('#tEnt');
+  if (tEnt) tEnt.onclick = () => { v.el.remove(); entregar(faltan.length, ps.length); };
+  const tSM = v.el.querySelector('#tSM');
+  if (tSM) tSM.onclick = async () => {
+    v.el.remove();
+    if (!(await confirmar('¿Sin movimiento?', `Se repetirá el último contenido de ${faltanConBase.length} productos. Use esto solo si no hubo ventas de ellos.`, { si: 'Sí, no se vendieron' }))) return terminar();
+    sinMovimientoVarios(faltanConBase); terminar();
+  };
   v.el.querySelector('#tOk').onclick = () => {
     const obs = v.el.querySelector('#tObs').value.trim();
     if (faltan.length && !obs) return aviso('Escriba por qué faltan recipientes', 'bad');
@@ -382,7 +543,7 @@ function terminar() {
     v.el.remove();
     st.vista = 'fin';
     app.innerHTML = `<main><section class="card" style="display:grid;gap:14px;max-width:560px;margin:40px auto;text-align:center">
-      <h1>✔ ${nombreProc(st.proc.tipo, st.proc.turno)} terminado</h1><p>${ps.length} de ${recs().length} recipientes · ${man} manuales · ${al.length} con alerta</p>
+      <h1>✔ ${nombreProc(st.proc.tipo, st.proc.turno)} terminado</h1><p>${ps.length} de ${recs().length} recipientes · ${sm} sin movimiento · ${man} manuales · ${al.length} con alerta</p>
       <p class="mut" id="finCola"></p><button class="big" id="fSalir">Cerrar sesión</button><button class="sec" id="fVolver">Volver al inicio</button></section></main>`;
     const fc = () => { const n = cola().length; const el = $('#finCola'); if (el) el.textContent = n ? `Enviando ${n} registros… no cierre esta ventana hasta que diga "Todo enviado".` : 'Todo enviado ✔'; };
     fc(); const t = setInterval(() => { if (!$('#finCola')) return clearInterval(t); fc(); }, 1000);

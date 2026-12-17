@@ -8,6 +8,9 @@ const CC = (() => {
   const $ = (s, el = document) => el.querySelector(s);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const g = (n, dec = 2) => n === null || n === undefined || n === '' ? '—' : Number(n).toLocaleString('es-CL', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  // Productos por unidades (conteo): accesorios y unitarios. Su cantidad va en neto_g, sin tara.
+  const esU = r => String((r && r.medida) || '').toUpperCase() === 'UNIDADES';
+  const cant = (n, u, dec = 2) => n === null || n === undefined || n === '' ? '—' : u ? Number(n).toLocaleString('es-CL', { maximumFractionDigits: 0 }) + ' u' : g(n, dec) + ' g';
   const fecha = iso => { if (!iso) return '—'; const d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }); };
   const diasDesde = iso => iso ? Math.floor((Date.now() - new Date(iso)) / 864e5) : null;
 
@@ -34,6 +37,8 @@ const CC = (() => {
       }
       if (!PropertiesService.getScriptProperties().getProperty('TOKEN_EQUIPO')) {
         setup(); cargarDatosDemo();
+        // Ejemplos de productos por unidades (solo en la demostración)
+        ['Encendedor', 'Papelillos', 'Grinder'].forEach(p => crearRecipiente_({ producto: p, categoria: 'Accesorios (ejemplo)', sucursal_id: 'VIT', medida: 'UNIDADES' }, 'DEMO'));
         const adm = tabla_('Trabajadoras').find(t => t.rol === 'ADMIN');
         actualizar_('Trabajadoras', adm._fila, { pin_hash: hashPin_(adm.id, '0000') });
       }
@@ -204,5 +209,5 @@ const CC = (() => {
     };
   }
 
-  return { $, esc, g, fecha, diasDesde, cfg, guardarCfg, llamar, sesion, cerrarSesion, tocarSesion, sucursalEquipo, aviso, ventana, confirmar, requerirSesion, cambiarPin, catalogo: null };
+  return { $, esc, g, esU, cant, fecha, diasDesde, cfg, guardarCfg, llamar, sesion, cerrarSesion, tocarSesion, sucursalEquipo, aviso, ventana, confirmar, requerirSesion, cambiarPin, catalogo: null };
 })();

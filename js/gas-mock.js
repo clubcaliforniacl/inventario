@@ -28,12 +28,13 @@
       getName: () => name,
       appendRow(r) { rows().push(r.map(enc)); persist(); },
       getLastRow: () => rows().length,
+      getLastColumn: () => rows().reduce((m, r) => Math.max(m, r.length), 0),
       setFrozenRows() {},
       getRange(r, c, nr = 1, nc = 1) {
         return {
           getValues: () => rows().slice(r - 1, r - 1 + nr).map(row => { const o = []; for (let j = 0; j < nc; j++) o.push(dec(row[c - 1 + j] === undefined ? '' : row[c - 1 + j])); return o; }),
           setValues(vs) { vs.forEach((vr, i) => { const row = rows()[r - 1 + i]; vr.forEach((v, j) => { while (row.length < c + j) row.push(''); row[c - 1 + j] = enc(v); }); }); persist(); },
-          setValue(v) { const row = rows()[r - 1]; while (row.length < c) row.push(''); row[c - 1] = enc(v); persist(); },
+          setValue(v) { const row = rows()[r - 1]; while (row.length < c) row.push(''); row[c - 1] = enc(v); persist(); return this; },
           setFontWeight() { return this; }
         };
       }

@@ -1,6 +1,10 @@
 /* Panel administrativo (etapa 7) */
 (() => {
-const { $, esc, g, fecha, llamar, aviso } = CC;
+const { $, esc, g, cant, fecha, llamar, aviso } = CC;
+/** ¿El registro es de un producto por unidades (conteo)? */
+/** Filtro "Tipo": productos que se pesan / por unidades. */
+const okMed = id => !st.f.med || (CC.esU(rec(id)) ? 'UNIDADES' : 'PESO') === st.f.med;
+const uP = p => p.unidad === 'u' || CC.esU(rec(p.recipiente_id));
 const app = $('#app');
 const NOM = { APERTURA: 'Apertura', CIERRE: 'Cierre' };
 const proc = (tipo, turno) => (NOM[tipo] || tipo) + (turno === 'UNICO' ? '' : ' ' + turno);
@@ -9,10 +13,12 @@ const sumaDias = (f, n) => new Date(Date.parse(f + 'T12:00:00Z') + n * 864e5).to
 const ALERTA_TXT = { NEGATIVO: 'Negativo (TARA)', BRUTO_MENOR_TARA: 'Bruto < tara', DIF_VS_CIERRE: 'No coincide con cierre', AUMENTO: 'Aumentó', DIF_GRANDE: 'Bajó mucho' };
 const MAX_FILAS = 500;
 
-const st = { user: null, tab: 'cump', D: null, f: { desde: sumaDias(hoyLocal(), -6), hasta: hoyLocal(), suc: '', trab: '', rec: '' },
+const st = { user: null, tab: 'cump', D: null, f: { desde: sumaDias(hoyLocal(), -6), hasta: hoyLocal(), suc: '', trab: '', rec: '', med: '' },
   opc: { soloAlertas: false, soloManuales: false, reemplazados: false, soloRelevantes: false } };
 
 /* ---------- utilidades ---------- */
+/** Otras personas que registraron en un procedimiento compartido (además de quien lo inició). */
+const otros = p => String(p.participantes || '').split(',').filter(i => i && i !== p.trabajadora_id);
 const nomT = id => (st.D.trabajadoras.find(t => t.id === id) || {}).nombre || id || '—';
 const rec = id => st.D.recipientes.find(r => r.id === id) || { producto: '?' };
 const nomS = id => (st.D.sucursales.find(s => s.id === id) || {}).nombre || id;
@@ -47,7 +53,7 @@ function derivados() {
   const D = st.D, f = st.f;
   const reemplazados = new Set(D.pesajes.filter(p => p.reemplaza_id).map(p => p.reemplaza_id));
   D.pesajes.forEach(p => { p.vigente = !reemplazados.has(p.id); });
-  const pesF = D.pesajes.filter(p => (!f.trab || p.trabajadora_id === f.trab) && (!f.rec || p.recipiente_id === f.rec));
+  const pesF = D.pesajes.filter(p => (!f.trab || p.trabajadora_id === f.trab) && (!f.rec || p.recipiente_id === f.rec) && okMed(p.recipiente_id));
   const procF = D.procedimientos.filter(p => !f.trab || p.trabajadora_id === f.trab);
   // cumplimiento
   const hoy = D.hoy;
@@ -92,6 +98,7 @@ function render() {
         <div class="row" style="gap:6px"><button class="sec sm" data-r="0">Hoy</button><button class="sec sm" data-r="6">7 días</button><button class="sec sm" data-r="29">30 días</button></div>
         <label>Sucursal<select id="fSuc"><option value="">Todas</option></select></label>
         <label>Trabajadora<select id="fTra"><option value="">Todas</option></select></label>
+        <label>Tipo<select id="fMed"><option value="">Todos</option><option value="PESO" ${st.f.med === 'PESO' ? 'selected' : ''}>Se pesan</option><option value="UNIDADES" ${st.f.med === 'UNIDADES' ? 'selected' : ''}>Por unidades</option></select></label>
         <label>Recipiente<select id="fRec"><option value="">Todos</option></select></label>
       </div>
       <nav class="tabs">${TABS.map(([k, t]) => `<button data-t="${k}" class="${k === st.tab ? 'on' : ''}">${t}</button>`).join('')}</nav>
@@ -102,6 +109,7 @@ function render() {
   $('#fSuc').onchange = e => { st.f.suc = e.target.value; st.f.rec = ''; cargar(); };
   $('#fTra').onchange = e => { st.f.trab = e.target.value; pintar(); };
   $('#fRec').onchange = e => { st.f.rec = e.target.value; pintar(); };
+  $('#fMed').onchange = e => { st.f.med = e.target.value; st.f.rec = ''; pintarFiltros(); pintar(); };
   app.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
     st.f.hasta = hoyLocal(); st.f.desde = sumaDias(st.f.hasta, -Number(b.dataset.r));
     $('#fDes').value = st.f.desde; $('#fHas').value = st.f.hasta; cargar();
@@ -115,7 +123,7 @@ function pintarFiltros() {
   const D = st.D, opt = (v, t, sel) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(t)}</option>`;
   $('#fSuc').innerHTML = opt('', 'Todas', st.f.suc) + D.sucursales.filter(s => s.activa !== false && String(s.activa).toUpperCase() !== 'FALSE').map(s => opt(s.id, s.nombre, st.f.suc)).join('');
   $('#fTra').innerHTML = opt('', 'Todas', st.f.trab) + D.trabajadoras.map(t => opt(t.id, t.nombre + (t.activa ? '' : ' (inactiva)'), st.f.trab)).join('');
-  $('#fRec').innerHTML = opt('', 'Todos', st.f.rec) + D.recipientes.filter(r => !st.f.suc || r.sucursal_id === st.f.suc)
+  $('#fRec').innerHTML = opt('', 'Todos', st.f.rec) + D.recipientes.filter(r => (!st.f.suc || r.sucursal_id === st.f.suc) && okMed(r.id))
     .sort((a, b) => a.producto.localeCompare(b.producto)).map(r => opt(r.id, r.producto + ' (' + r.id + ')', st.f.rec)).join('');
 }
 
@@ -178,13 +186,16 @@ function vProcedimientos(v, x) {
     { h: 'Fecha', v: p => esc(p.fecha_operacional), k: 'fecha_operacional' },
     { h: 'Sucursal', v: p => esc(p.sucursal_id), k: 'sucursal_id' },
     { h: 'Procedimiento', v: p => esc(proc(p.tipo, p.turno)), csv: p => proc(p.tipo, p.turno) },
-    { h: 'Responsable', v: p => esc(nomT(p.trabajadora_id)), csv: p => nomT(p.trabajadora_id) },
+    { h: 'Responsable', v: p => esc(nomT(p.trabajadora_id)) + (otros(p).length ? `<br><span class="mut">con ${esc(otros(p).map(nomT).join(', '))}</span>` : ''), csv: p => nomT(p.trabajadora_id) },
+    { h: 'Participantes', v: null, csv: p => String(p.participantes || '').split(',').filter(Boolean).map(nomT).join(', ') }, { h: 'Terminó', v: null, csv: p => p.terminado_por ? nomT(p.terminado_por) : '' },
     { h: 'Inicio', v: p => hora(p.inicio), k: 'inicio' }, { h: 'Fin', v: p => hora(p.fin), k: 'fin' },
     { h: 'Minutos', num: 1, v: p => p.duracion_min === '' ? '—' : g(p.duracion_min, 1), csv: p => p.duracion_min === '' ? '' : Number(p.duracion_min) },
     { h: 'Estado', v: p => { const [c, i, t] = EST[p.estado] || ['', '', p.estado]; return `<span class="st ${c}"><i>${i}</i>${t}</span>`; }, k: 'estado' },
     { h: 'Pesados', num: 1, v: p => `${p.pesados}/${p.total_recipientes}`, csv: p => Number(p.pesados) },
     { h: 'Total', num: 1, v: null, csv: p => Number(p.total_recipientes) },
     { h: 'Manuales', num: 1, v: p => Number(p.manuales) ? `<b>${p.manuales}</b>` : '0', csv: p => Number(p.manuales) },
+    { h: 'Sin mov.', num: 1, v: p => p.traspaso_de ? '<b>traspaso</b>' : String(Number(p.sin_movimiento) || 0), csv: p => p.traspaso_de ? 'TRASPASO' : Number(p.sin_movimiento) || 0 },
+    { h: 'Aprobó', v: p => p.aprobado_por ? esc(nomT(p.aprobado_por)) : '', csv: p => p.aprobado_por ? nomT(p.aprobado_por) : '' },
     { h: 'Alertas', num: 1, v: p => Number(p.alertas) ? `<b>${p.alertas}</b>` : '0', csv: p => Number(p.alertas) },
     { h: 'Observaciones', v: p => esc(p.observaciones), k: 'observaciones' }
   ];
@@ -206,10 +217,11 @@ const colsPesaje = () => [
   { h: 'Recipiente', v: p => `<b>${esc(rec(p.recipiente_id).producto)}</b> <span class="mut">${esc(p.recipiente_id)}</span>`, csv: p => p.recipiente_id },
   { h: 'Producto', v: null, csv: p => rec(p.recipiente_id).producto },
   { h: 'Grupo', v: null, csv: p => rec(p.recipiente_id).categoria || '' },
-  { h: 'Bruto g', num: 1, v: p => g(p.bruto_g), csv: p => Number(p.bruto_g) },
-  { h: 'Tara g', num: 1, v: p => g(p.tara_g), csv: p => Number(p.tara_g) },
-  { h: 'Neto g', num: 1, v: p => `<b>${g(p.neto_g)}</b>`, csv: p => Number(p.neto_g) },
-  { h: 'Método', v: p => p.metodo === 'MANUAL' ? tag('MANUAL', 'warn') : 'Bluetooth', k: 'metodo' },
+  { h: 'Bruto g', num: 1, v: p => uP(p) ? '—' : g(p.bruto_g), csv: p => uP(p) ? '' : Number(p.bruto_g) },
+  { h: 'Tara g', num: 1, v: p => uP(p) ? '—' : g(p.tara_g), csv: p => uP(p) ? '' : Number(p.tara_g) },
+  { h: 'Contenido', num: 1, v: p => `<b>${cant(p.neto_g, uP(p))}</b>`, csv: p => Number(p.neto_g) },
+  { h: 'Unidad', v: null, csv: p => uP(p) ? 'u' : 'g' },
+  { h: 'Método', v: p => p.metodo === 'MANUAL' ? tag('MANUAL', 'warn') : p.metodo === 'SIN_MOVIMIENTO' ? tag('Sin movimiento', '') : p.metodo === 'TRASPASO' ? tag('Traspaso', '') : p.metodo === 'CONTEO' ? 'Conteo' : 'Bluetooth', k: 'metodo' },
   { h: 'Alerta', v: p => alertaTags(p.alerta), k: 'alerta' },
   { h: 'Responsable', v: p => esc(nomT(p.trabajadora_id)), csv: p => nomT(p.trabajadora_id) },
   { h: 'Observación', v: p => esc(p.observacion) + (p.reemplaza_id ? ` ${tag('Corrección: ' + p.motivo_correccion, 'info')}` : '') + (p.vigente ? '' : ` ${tag('Reemplazado', '')}`), csv: p => p.observacion },
@@ -233,7 +245,7 @@ function vPesajes(v, x) {
 /* ---------- 4. Diferencias entre mediciones consecutivas ---------- */
 function vDiferencias(v, x) {
   const D = st.D;
-  const vig = D.pesajes.filter(p => p.vigente && (!st.f.rec || p.recipiente_id === st.f.rec)).sort((a, b) => a.recipiente_id.localeCompare(b.recipiente_id) || String(a.fecha_hora).localeCompare(String(b.fecha_hora)));
+  const vig = D.pesajes.filter(p => p.vigente && (!st.f.rec || p.recipiente_id === st.f.rec) && okMed(p.recipiente_id)).sort((a, b) => a.recipiente_id.localeCompare(b.recipiente_id) || String(a.fecha_hora).localeCompare(String(b.fecha_hora)));
   const filas = [], salida = {};
   vig.forEach((p, i) => {
     const a = i > 0 && vig[i - 1].recipiente_id === p.recipiente_id ? vig[i - 1] : null;
@@ -248,30 +260,30 @@ function vDiferencias(v, x) {
     }
     if (!st.f.trab || p.trabajadora_id === st.f.trab) filas.push({ p, a, dif, tipo });
   });
-  const tol = 2;
-  const relevante = r => r.a && ((r.tipo === 'CONTINUIDAD' && Math.abs(r.dif) > tol) || (r.tipo !== 'CONTINUIDAD' && r.dif > tol) || r.p.alerta);
+  const tolG = 2, tolR = r => uP(r.p) ? 0 : tolG;  // por unidades: cualquier diferencia cuenta
+  const relevante = r => r.a && ((r.tipo === 'CONTINUIDAD' && Math.abs(r.dif) > tolR(r)) || (r.tipo !== 'CONTINUIDAD' && r.dif > tolR(r)) || r.p.alerta);
   const rows = filas.filter(r => !st.opc.soloRelevantes || relevante(r)).reverse();
-  const interp = r => !r.a ? '<span class="mut">primer pesaje del rango</span>'
-    : r.tipo === 'SALIDA' ? (r.dif <= 0 ? `Salida del turno: <b>${g(-r.dif)} g</b>` : tag('Aumentó durante el turno', 'warn', '!'))
-    : r.tipo === 'CONTINUIDAD' ? (Math.abs(r.dif) > tol ? tag('No coincide con el cierre anterior', 'bad', '!') : tag('Coincide con cierre', 'ok', '✔'))
-    : (r.dif > tol ? tag('Aumentó', 'warn', '!') : '');
+  const interp = r => !r.a ? '<span class="mut">primer registro del rango</span>'
+    : r.tipo === 'SALIDA' ? (r.dif <= 0 ? `Salida del turno: <b>${cant(-r.dif, uP(r.p))}</b>` : tag('Aumentó durante el turno', 'warn', '!'))
+    : r.tipo === 'CONTINUIDAD' ? (Math.abs(r.dif) > tolR(r) ? tag('No coincide con el cierre anterior', 'bad', '!') : tag('Coincide con cierre', 'ok', '✔'))
+    : (r.dif > tolR(r) ? tag('Aumentó', 'warn', '!') : '');
   const sal = Object.values(salida).sort((a, b) => b.g - a.g);
   v.innerHTML = barraSub(v, 'Diferencias entre mediciones consecutivas', chk('oRel', 'Solo diferencias a revisar', st.opc.soloRelevantes), true) + `
-    <p class="mut" style="margin-top:0">Cierre − apertura del mismo turno = salida de producto. Apertura − cierre anterior debería ser ≈ 0 (tolerancia ${tol} g).</p>
-    <h3 style="margin:4px 0 8px">Salida de producto por recipiente (suma de turnos)</h3>
-    ${tabla([{ h: 'Recipiente', v: s => `<b>${esc(rec(s.id).producto)}</b> <span class="mut">${esc(s.id)}</span>` }, { h: 'Salida total g', num: 1, v: s => `<b>${g(s.g)}</b>` }, { h: 'Turnos medidos', num: 1, v: s => s.n },
-      { h: 'Promedio por turno g', num: 1, v: s => s.n ? g(s.g / s.n) : '—' }, { h: 'Aumentos g', num: 1, v: s => s.aum ? `<span class="st warn">${g(s.aum)}</span>` : '0' }], sal, 50)}
+    <p class="mut" style="margin-top:0">Cierre − apertura del mismo turno = salida de producto. Apertura − cierre anterior debería ser ≈ 0 (tolerancia ${tolG} g; en productos por unidades, 0).</p>
+    <h3 style="margin:4px 0 8px">Salida de producto (suma de turnos)</h3>
+    ${tabla([{ h: 'Producto', v: s => `<b>${esc(rec(s.id).producto)}</b> <span class="mut">${esc(s.id)}</span>` }, { h: 'Salida total', num: 1, v: s => `<b>${cant(s.g, CC.esU(rec(s.id)))}</b>` }, { h: 'Turnos medidos', num: 1, v: s => s.n },
+      { h: 'Promedio por turno', num: 1, v: s => s.n ? (CC.esU(rec(s.id)) ? g(s.g / s.n, 1) + ' u' : g(s.g / s.n) + ' g') : '—' }, { h: 'Aumentos', num: 1, v: s => s.aum ? `<span class="st warn">${cant(s.aum, CC.esU(rec(s.id)))}</span>` : '0' }], sal, 50)}
     <h3 style="margin:18px 0 8px">Detalle</h3>
     ${tabla([
       { h: 'Fecha', v: r => fecha(r.p.fecha_hora) }, { h: 'Recipiente', v: r => `<b>${esc(rec(r.p.recipiente_id).producto)}</b> <span class="mut">${esc(r.p.recipiente_id)}</span>` },
-      { h: 'Procedimiento', v: r => esc(proc(r.p.tipo, r.p.turno)) }, { h: 'Neto g', num: 1, v: r => `<b>${g(r.p.neto_g)}</b>` },
-      { h: 'Anterior', v: r => r.a ? `${g(r.a.neto_g)} g · ${esc(proc(r.a.tipo, r.a.turno))} ${fecha(r.a.fecha_hora).slice(0, 5)}` : '—' },
-      { h: 'Diferencia g', num: 1, v: r => r.dif === null ? '—' : `<b class="${r.dif < 0 ? 'neg' : r.dif > 0 ? 'pos' : ''}">${signo(r.dif)}</b>` },
+      { h: 'Procedimiento', v: r => esc(proc(r.p.tipo, r.p.turno)) }, { h: 'Contenido', num: 1, v: r => `<b>${cant(r.p.neto_g, uP(r.p))}</b>` },
+      { h: 'Anterior', v: r => r.a ? `${cant(r.a.neto_g, uP(r.p))} · ${esc(proc(r.a.tipo, r.a.turno))} ${fecha(r.a.fecha_hora).slice(0, 5)}` : '—' },
+      { h: 'Diferencia', num: 1, v: r => r.dif === null ? '—' : `<b class="${r.dif < 0 ? 'neg' : r.dif > 0 ? 'pos' : ''}">${uP(r.p) ? (r.dif > 0 ? '+' : '') + r.dif + ' u' : signo(r.dif)}</b>` },
       { h: 'Lectura', v: interp }, { h: 'Responsable', v: r => esc(nomT(r.p.trabajadora_id)) }], rows)}`;
   $('#oRel').onchange = e => { st.opc.soloRelevantes = e.target.checked; pintar(); };
   $('#btnCsv').onclick = () => descargarCSV('diferencias', [
     { h: 'fecha_hora', csv: r => r.p.fecha_hora }, { h: 'recipiente', csv: r => r.p.recipiente_id }, { h: 'producto', csv: r => rec(r.p.recipiente_id).producto },
-    { h: 'procedimiento', csv: r => proc(r.p.tipo, r.p.turno) }, { h: 'neto_g', csv: r => Number(r.p.neto_g) },
+    { h: 'procedimiento', csv: r => proc(r.p.tipo, r.p.turno) }, { h: 'unidad', csv: r => uP(r.p) ? 'u' : 'g' }, { h: 'neto_g', csv: r => Number(r.p.neto_g) },
     { h: 'anterior_neto_g', csv: r => r.a ? Number(r.a.neto_g) : '' }, { h: 'anterior_procedimiento', csv: r => r.a ? proc(r.a.tipo, r.a.turno) : '' },
     { h: 'anterior_fecha', csv: r => r.a ? r.a.fecha_hora : '' }, { h: 'diferencia_g', csv: r => r.dif === null ? '' : r.dif }, { h: 'tipo', csv: r => r.tipo },
     { h: 'responsable', csv: r => nomT(r.p.trabajadora_id) }], rows);
@@ -281,7 +293,7 @@ function vDiferencias(v, x) {
 function vIncidencias(v, x) {
   const L = [];
   x.pesF.forEach(p => {
-    const base = { fecha: p.fecha_hora, suc: p.sucursal_id, quien: p.trabajadora_id, ref: `${p.recipiente_id} · ${proc(p.tipo, p.turno)} · neto ${g(p.neto_g)} g` };
+    const base = { fecha: p.fecha_hora, suc: p.sucursal_id, quien: p.trabajadora_id, ref: `${p.recipiente_id} · ${proc(p.tipo, p.turno)} · ${uP(p) ? 'conteo ' : 'neto '}${cant(p.neto_g, uP(p))}` };
     if (p.alerta) L.push(Object.assign({ tipo: 'Alerta', cls: /NEGATIVO|BRUTO/.test(p.alerta) ? 'bad' : 'warn', det: p.alerta.split(',').map(a => ALERTA_TXT[a] || a).join(', ') + (p.observacion ? ' — "' + p.observacion + '"' : '') }, base));
     else if (p.metodo === 'MANUAL') L.push(Object.assign({ tipo: 'Manual', cls: 'warn', det: p.observacion }, base));
     else if (p.reemplaza_id) L.push(Object.assign({ tipo: 'Corrección', cls: 'info', det: p.motivo_correccion }, base));
@@ -307,7 +319,7 @@ function vIncidencias(v, x) {
 function vTaras(v) {
   const rows = st.D.taras.filter(h => (!st.f.rec || h.recipiente_id === st.f.rec) && (!st.f.trab || h.trabajadora_id === st.f.trab) && (!st.f.suc || rec(h.recipiente_id).sucursal_id === st.f.suc))
     .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
-  const venc = st.D.recipientes.filter(r => r.activo && (!st.f.suc || r.sucursal_id === st.f.suc) && CC.diasDesde(r.fecha_verif_tara) > 30);
+  const venc = st.D.recipientes.filter(r => r.activo && !CC.esU(r) && (!st.f.suc || r.sucursal_id === st.f.suc) && CC.diasDesde(r.fecha_verif_tara) > 30);
   const cols = [
     { h: 'Fecha', v: h => fecha(h.fecha), k: 'fecha' }, { h: 'Recipiente', v: h => `<b>${esc(rec(h.recipiente_id).producto)}</b> <span class="mut">${esc(h.recipiente_id)}</span>`, k: 'recipiente_id' },
     { h: 'Tipo', v: h => tag(h.tipo, h.tipo === 'CAMBIO' ? 'warn' : h.tipo === 'VERIFICACION' ? 'ok' : ''), k: 'tipo' },
