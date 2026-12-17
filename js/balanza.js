@@ -61,7 +61,7 @@ class Balanza extends EventTarget {
     this.device.addEventListener('gattserverdisconnected', () => this._onDesconexion());
     this.quiereConexion = true;
     try { await this._gatt(); return true; }
-    catch (e) { this._onDesconexion(); return false; }
+    catch (e) { this._onDesconexion(); return false; }  // _gatt ya dejó el error a la vista
   }
 
   async _gatt() {
@@ -71,12 +71,25 @@ class Balanza extends EventTarget {
       try { this.device.gatt.disconnect(); } catch (e) {}
       rej(new Error('La balanza no responde: ¿está apagada o conectada a otro equipo?'));
     }, 10000); });
+    let paso = 'conectar';
     try {
       const srv = await Promise.race([this.device.gatt.connect(), limite]);
-      const ch = await (await srv.getPrimaryService(Balanza.SERVICIO)).getCharacteristic(Balanza.CARACT);
+      paso = 'buscar servicio FFB0';
+      const svc = await srv.getPrimaryService(Balanza.SERVICIO);
+      paso = 'buscar característica FFB2';
+      const ch = await svc.getCharacteristic(Balanza.CARACT);
       ch.removeEventListener('characteristicvaluechanged', this._onPaquete);
       ch.addEventListener('characteristicvaluechanged', this._onPaquete);
+      paso = 'activar notificaciones';
       await ch.startNotifications();
+      this.ultimoError = '';
+    } catch (e) {
+      // Se guarda el paso y el error exacto para poder diagnosticar (p. ej. en Windows)
+      this.ultimoError = `[${paso}] ${e.name || 'Error'}: ${e.message}`;
+      console.warn('Balanza:', this.ultimoError, e);
+      this._estado('error', 'No conectó · ' + this.ultimoError, 'bad');
+      try { if (this.device.gatt.connected) this.device.gatt.disconnect(); } catch (x) {}  // soltar para reintentar limpio
+      throw e;
     } finally { clearTimeout(timer); }
     this._estado('conectada', 'Balanza conectada', 'ok');
   }
@@ -98,7 +111,7 @@ class Balanza extends EventTarget {
     let n = 0;
     while (this.quiereConexion && this.device && !this.device.gatt.connected) {
       n++;
-      this._estado('reintentando', 'Balanza apagada o lejos. Enciéndala… (reintento ' + n + ')', 'bad');
+      this._estado('reintentando', 'Balanza apagada o lejos. Enciéndala… (reintento ' + n + ')' + (this.ultimoError ? ' · ' + this.ultimoError : ''), 'bad');
       await new Promise(r => setTimeout(r, 2500));
       if (!this.quiereConexion) break;
       try { await this._gatt(); } catch (e) { /* sigue intentando */ }
