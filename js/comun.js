@@ -2,6 +2,7 @@
  * Funciones comunes: configuración del equipo, llamadas al servidor, sesión, acceso con PIN y avisos.
  */
 const CC = (() => {
+  const PAG_VER = '0.11.2';  // versión de la página (debe coincidir con ?v= en los .html)
   const CFG_KEY = 'cc_cfg', SES_KEY = 'cc_ses', SES_MIN = 30;
 
   /* ---------- utilidades ---------- */
@@ -209,5 +210,5 @@ const CC = (() => {
     };
   }
 
-  return { $, esc, g, esU, cant, fecha, diasDesde, cfg, guardarCfg, llamar, sesion, cerrarSesion, tocarSesion, sucursalEquipo, aviso, ventana, confirmar, requerirSesion, cambiarPin, catalogo: null };
+  return { PAG_VER, $, esc, g, esU, cant, fecha, diasDesde, cfg, guardarCfg, llamar, sesion, cerrarSesion, tocarSesion, sucursalEquipo, aviso, ventana, confirmar, requerirSesion, cambiarPin, catalogo: null };
 })();

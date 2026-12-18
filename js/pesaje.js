@@ -130,7 +130,8 @@ async function pantallaInicio() {
       ${sig >= 0 ? `<button class="big" id="btnSig">${sec[sig].estado === 'EN_CURSO' ? 'Continuar' : 'Comenzar'} ${nombreProc(sec[sig].tipo, sec[sig].turno)}</button>` : sec.length ? '<p class="aviso ok">Todos los procedimientos de hoy están hechos ✔</p>' : ''}
       ${st.est.recipientes.length ? '' : '<p class="aviso warn">Esta sucursal no tiene recipientes registrados. Administración debe crearlos en "Recipientes y taras".</p>'}
     </section>
-    <p class="mut" style="text-align:center"><a href="recipientes.html">Recipientes y taras</a>${st.user.rol === 'ADMIN' ? ' · <a href="panel.html">Panel administrativo</a>' : ''}</p></main>`;
+    <p class="mut" style="text-align:center"><a href="recipientes.html">Recipientes y taras</a>${st.user.rol === 'ADMIN' ? ' · <a href="panel.html">Panel administrativo</a>' : ''}</p>
+    <p class="mut" style="text-align:center;font-size:12px">Página ${CC.PAG_VER} · servidor ${esc((CC.catalogo && CC.catalogo.version) || '—')}</p></main>`;
   const b = $('#btnSig'); if (b) b.onclick = () => comenzar(sec[sig]);
   // Traspaso de turno: la apertura siguiente puede copiar el cierre recién terminado
   const ant = sig > 0 ? sec[sig - 1] : null;
@@ -225,16 +226,28 @@ function alertas(bruto, r) {
   }
   return { neto, alerta: a.join(',') };
 }
+/** Valor de comparación: el último registro de otro procedimiento + lo repuesto desde entonces (neto = esperado). */
 function base(r) {
   const u = st.est.ultimos[r.id]; if (!u) return null;
-  if (u.procedimiento_id !== st.proc.id) return { neto: Number(u.neto_g), tipo: u.tipo, turno: u.turno, fecha: u.fecha_hora };
-  return u.ant_procedimiento_id ? { neto: Number(u.ant_neto_g), tipo: u.ant_tipo, turno: u.ant_turno, fecha: u.ant_fecha_hora } : null;
+  const b = u.procedimiento_id !== st.proc.id ? { neto: Number(u.neto_g), tipo: u.tipo, turno: u.turno, fecha: u.fecha_hora }
+    : u.ant_procedimiento_id ? { neto: Number(u.ant_neto_g), tipo: u.ant_tipo, turno: u.ant_turno, fecha: u.ant_fecha_hora } : null;
+  if (!b) return null;
+  const t = new Date(b.fecha).getTime();
+  b.repo = (st.est.reposiciones || []).filter(m => m.recipiente_id === r.id && new Date(m.fecha_hora).getTime() > t).reduce((s, m) => s + Number(m.cantidad), 0);
+  b.prev = b.neto; b.neto = Math.round((b.neto + b.repo) * 100) / 100;
+  return b;
+}
+/** Texto "Anterior …" (con la reposición, si la hubo). */
+function txtAnterior(b, u) {
+  const c = n => cant(n, u);
+  return `Anterior (${nombreProc(b.tipo, b.turno)}, ${fecha(b.fecha)}): <b>${c(b.prev)}</b>` +
+    (b.repo ? ` + reposición <b>${c(b.repo)}</b> = esperado <b>${c(b.neto)}</b>` : '') + ` · diferencia <b id="cD">—</b>`;
 }
 const TXT_ALERTA = {
   NEGATIVO: 'Peso negativo: se presionó TARA en la balanza. Retire todo, apague y encienda la balanza.',
   BRUTO_MENOR_TARA: 'El peso es menor que el recipiente vacío. ¿Es el recipiente correcto? ¿Se presionó TARA?',
   DIF_VS_CIERRE: 'No coincide con el cierre anterior. Revise el recipiente; si es correcto, confirme y agregue una nota.',
-  AUMENTO: 'Tiene más producto que en el pesaje anterior. Si se rellenó, confirme y agregue una nota.',
+  AUMENTO: 'Tiene más producto de lo esperado. Si se rellenó y no está registrado como reposición, confirme y escriba una nota.',
   DIF_GRANDE: 'Bajó mucho desde el pesaje anterior. Si es correcto, confirme.'
 };
 const GRAVE = a => /NEGATIVO|BRUTO_MENOR_TARA/.test(a);
@@ -287,7 +300,7 @@ function pintarActual() {
     ${p ? `<p class="aviso warn" style="margin:0">Ya pesado: ${g(p.neto_g)} g neto. Si lo pesa de nuevo se registrará como <b>corrección</b>.</p>` : ''}
     <div class="peso" id="pv"><div class="valor" id="vBruto">—<small>g</small></div><span class="chip" id="vEst"></span></div>
     <div class="cuenta"><div><span>Peso total</span><b id="cB">—</b></div><div><span>− Recipiente (tara)</span><b>${g(r.tara_g)}</b></div><div class="neto"><span>= Producto (neto)</span><b id="cN">—</b></div></div>
-    <p class="mut" style="margin:0">${b ? `Anterior (${nombreProc(b.tipo, b.turno)}, ${fecha(b.fecha)}): <b>${g(b.neto)} g</b> · diferencia <b id="cD">—</b>` : 'Sin pesaje anterior'}</p>
+    <p class="mut" style="margin:0">${b ? txtAnterior(b, false) : 'Sin pesaje anterior'}</p>
     <div id="vAl"></div>
     <input id="nota" placeholder="Nota (opcional), ej: se rellenó" maxlength="200">
     <button class="big ok" id="btnOk" disabled>Confirmar</button>`;
@@ -311,7 +324,7 @@ function pintarConteo(r, p, b) {
         <button class="big sec" id="cMenos" aria-label="Una menos">−</button>
         <input id="cant" type="number" inputmode="numeric" min="0" step="1" placeholder="0" aria-label="Unidades">
         <button class="big sec" id="cMas" aria-label="Una más">+</button></div></div>
-    <p class="mut" style="margin:0">${b ? `Anterior (${nombreProc(b.tipo, b.turno)}, ${fecha(b.fecha)}): <b>${cant(b.neto, true)}</b> · diferencia <b id="cD">—</b>` : 'Sin conteo anterior'}</p>
+    <p class="mut" style="margin:0">${b ? txtAnterior(b, true) : 'Sin conteo anterior'}</p>
     <div id="vAl"></div>
     <input id="nota" placeholder="Nota (opcional), ej: llegó reposición" maxlength="200">
     <button class="big ok" id="btnOk" disabled>Confirmar</button>`;
@@ -337,7 +350,7 @@ function pintarConteo(r, p, b) {
 }
 const TXT_ALERTA_U = {
   DIF_VS_CIERRE: 'No coincide con el conteo del cierre anterior. Cuente de nuevo; si es correcto, confirme y agregue una nota.',
-  AUMENTO: 'Hay más unidades que en el conteo anterior. Si llegó reposición, confirme y agregue una nota.'
+  AUMENTO: 'Hay más unidades de lo esperado. Si llegó stock que administración no registró como reposición, confirme y escriba una nota.'
 };
 
 async function confirmarConteo() {
@@ -417,7 +430,7 @@ async function sinMovimiento(r) {
   const corr = await motivoCorreccion(r); if (corr === false) return;
   registrar(r, sinMovDatos(r, b), corr);
 }
-const sinMovDatos = (r, b) => ({ bruto_g: esU(r) ? b.neto : Math.round((b.neto + Number(r.tara_g)) * 100) / 100, metodo: 'SIN_MOVIMIENTO', observacion: 'Sin movimiento: repite ' + nombreProc(b.tipo, b.turno) });
+const sinMovDatos = (r, b) => ({ bruto_g: esU(r) ? b.neto : Math.round((b.neto + Number(r.tara_g)) * 100) / 100, metodo: 'SIN_MOVIMIENTO', observacion: 'Sin movimiento: repite ' + nombreProc(b.tipo, b.turno) + (b.repo ? ' + reposición' : '') });
 
 /** Marca varios pendientes de una vez como sin movimiento (desde la ventana Terminar). */
 function sinMovimientoVarios(lista) {
@@ -509,6 +522,15 @@ function entregar(faltan, hechos) {
   $('#fSalir').onclick = () => { CC.cerrarSesion(); location.reload(); };
 }
 
+/** Lista corta de lo que falta: nombres de lo que se pesa; lo que se cuenta, por nombre solo si son pocos. */
+function resumenFaltan(faltan) {
+  const p = faltan.filter(r => !esU(r)), u = faltan.filter(esU), nom = l => l.map(r => esc(r.producto)).join(', ');
+  const partes_ = [];
+  if (p.length) partes_.push(`<b>por pesar ${p.length}</b> (${nom(p)})`);
+  if (u.length) partes_.push(`<b>por contar ${u.length}</b>${u.length <= 6 ? ` (${nom(u)})` : ''}`);
+  return partes_.join(' · ');
+}
+
 /* ================= Término ================= */
 function terminar() {
   if (document.querySelector('.modal')) return;
@@ -522,7 +544,7 @@ function terminar() {
       <button class="sec" id="tSM">Marcar ${faltanConBase.length} como sin movimiento</button></div>` : ''}
     ${faltan.length ? `<div class="aviso" style="margin:0;display:grid;gap:8px"><span><b>¿Otra persona sigue?</b> Si usted hizo una parte (ej. las cepas) y la vendedora continúa con el resto, deje el procedimiento <b>en curso</b>: no hace falta explicar los que faltan.</span>
       <button class="ok" id="tEnt">Dejar los ${faltan.length} restantes para quien sigue</button></div>` : ''}
-    ${faltan.length ? `<p class="aviso warn" style="margin:0">Faltan ${faltan.length}: ${faltan.map(r => esc(r.producto)).join(', ')}. Si nadie más los hará, indique el motivo en observaciones.</p>` : '<p class="aviso ok" style="margin:0">Todos los recipientes pesados ✔</p>'}
+    ${faltan.length ? `<p class="aviso warn" style="margin:0">Faltan ${faltan.length}: ${resumenFaltan(faltan)}. Si nadie más los hará, indique el motivo en observaciones.</p>` : '<p class="aviso ok" style="margin:0">Todos los recipientes pesados ✔</p>'}
     ${al.length ? `<p class="mut" style="margin:0">Con alerta: ${al.map(p => esc((recs().find(r => r.id === p.recipiente_id) || {}).producto || p.recipiente_id)).join(', ')}</p>` : ''}
     <label>Observaciones${faltan.length ? ' (obligatorio)' : ' (opcional)'}<textarea id="tObs" placeholder="ej: se repuso almendras a mitad de turno"></textarea></label>
     <p class="mut" style="margin:0">Tiempo de esta sesión: ${min} min</p>

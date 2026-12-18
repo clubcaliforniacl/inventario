@@ -112,3 +112,10 @@ tr.inactivo td{color:#9aa0ab}
 .peso.conteo .big.sec{font-size:36px;min-width:60px;padding:6px 0;line-height:1}
 .peso.conteo #cant::-webkit-inner-spin-button,.peso.conteo #cant::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}.peso.conteo #cant{-moz-appearance:textfield}
 .lista h3.parte{margin:12px 0 4px;font-size:15px;padding:6px 10px;border-radius:8px;background:#111;color:#fff}.lista h3.parte:first-child{margin-top:0}
+/* Resumen y avisos (compartidos por pesaje y panel) */
+.cuenta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;text-align:center}
+.cuenta div{background:#f6f7f9;border-radius:12px;padding:10px}.cuenta span{display:block;font-size:13px;color:var(--mut)}
+.cuenta b{font-size:clamp(22px,4vw,34px);font-variant-numeric:tabular-nums}
+.cuenta .neto{background:var(--ink);color:#fff}.cuenta .neto span{color:#c9ced8}
+.aviso{border-radius:12px;padding:12px 14px;font-weight:600}
+.aviso.warn{background:var(--warn-soft);color:#7a4a00}.aviso.bad{background:var(--bad-soft);color:var(--bad)}.aviso.ok{background:var(--ok-soft);color:var(--ok)}

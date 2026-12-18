@@ -88,7 +88,7 @@ async function cargar() {
   }
 }
 
-const TABS = [['cump', 'Cumplimiento'], ['proc', 'Procedimientos'], ['pes', 'Pesajes'], ['dif', 'Diferencias'], ['inc', 'Incidencias'], ['tar', 'Taras'], ['conf', 'Turnos']];
+const TABS = [['cump', 'Cumplimiento'], ['proc', 'Procedimientos'], ['pes', 'Pesajes'], ['dif', 'Diferencias'], ['rep', 'Reposiciones'], ['inc', 'Incidencias'], ['tar', 'Taras'], ['conf', 'Turnos']];
 function render() {
   app.innerHTML = `<main>
     <section class="card" style="display:grid;gap:12px">
@@ -130,7 +130,7 @@ function pintarFiltros() {
 function pintar() {
   if (!st.D) return;
   const v = $('#vista'), x = derivados();
-  ({ cump: vCumplimiento, proc: vProcedimientos, pes: vPesajes, dif: vDiferencias, inc: vIncidencias, tar: vTaras, conf: vTurnos })[st.tab](v, x);
+  ({ cump: vCumplimiento, proc: vProcedimientos, pes: vPesajes, dif: vDiferencias, rep: vReposiciones, inc: vIncidencias, tar: vTaras, conf: vTurnos })[st.tab](v, x);
 }
 function barraSub(v, titulo, extra, csv) {
   return `<div class="sub"><h2>${titulo}</h2><div class="row">${extra || ''}${csv ? '<button class="sec sm" id="btnCsv">Descargar para Excel (CSV)</button>' : ''}</div></div>`;
@@ -249,7 +249,9 @@ function vDiferencias(v, x) {
   const filas = [], salida = {};
   vig.forEach((p, i) => {
     const a = i > 0 && vig[i - 1].recipiente_id === p.recipiente_id ? vig[i - 1] : null;
-    const dif = a ? Math.round((Number(p.neto_g) - Number(a.neto_g)) * 100) / 100 : null;
+    const repo = a ? repoEntre(p.recipiente_id, a.fecha_hora, p.fecha_hora) : 0;
+    // diferencia descontando lo repuesto entre ambos registros (negativo = salió producto)
+    const dif = a ? Math.round((Number(p.neto_g) - Number(a.neto_g) - repo) * 100) / 100 : null;
     let tipo = '';
     if (a) {
       if (p.tipo === 'CIERRE' && a.tipo === 'APERTURA' && p.turno === a.turno && String(p.fecha_hora).slice(0, 10) === String(a.fecha_hora).slice(0, 10)) {
@@ -258,7 +260,7 @@ function vDiferencias(v, x) {
       } else if (p.tipo === 'APERTURA' && a.tipo === 'CIERRE') tipo = 'CONTINUIDAD';
       else tipo = 'OTRO';
     }
-    if (!st.f.trab || p.trabajadora_id === st.f.trab) filas.push({ p, a, dif, tipo });
+    if (!st.f.trab || p.trabajadora_id === st.f.trab) filas.push({ p, a, dif, tipo, repo });
   });
   const tolG = 2, tolR = r => uP(r.p) ? 0 : tolG;  // por unidades: cualquier diferencia cuenta
   const relevante = r => r.a && ((r.tipo === 'CONTINUIDAD' && Math.abs(r.dif) > tolR(r)) || (r.tipo !== 'CONTINUIDAD' && r.dif > tolR(r)) || r.p.alerta);
@@ -278,6 +280,7 @@ function vDiferencias(v, x) {
       { h: 'Fecha', v: r => fecha(r.p.fecha_hora) }, { h: 'Recipiente', v: r => `<b>${esc(rec(r.p.recipiente_id).producto)}</b> <span class="mut">${esc(r.p.recipiente_id)}</span>` },
       { h: 'Procedimiento', v: r => esc(proc(r.p.tipo, r.p.turno)) }, { h: 'Contenido', num: 1, v: r => `<b>${cant(r.p.neto_g, uP(r.p))}</b>` },
       { h: 'Anterior', v: r => r.a ? `${cant(r.a.neto_g, uP(r.p))} · ${esc(proc(r.a.tipo, r.a.turno))} ${fecha(r.a.fecha_hora).slice(0, 5)}` : '—' },
+      { h: 'Reposición', num: 1, v: r => r.repo ? `+${cant(r.repo, uP(r.p))}` : '' },
       { h: 'Diferencia', num: 1, v: r => r.dif === null ? '—' : `<b class="${r.dif < 0 ? 'neg' : r.dif > 0 ? 'pos' : ''}">${uP(r.p) ? (r.dif > 0 ? '+' : '') + r.dif + ' u' : signo(r.dif)}</b>` },
       { h: 'Lectura', v: interp }, { h: 'Responsable', v: r => esc(nomT(r.p.trabajadora_id)) }], rows)}`;
   $('#oRel').onchange = e => { st.opc.soloRelevantes = e.target.checked; pintar(); };
@@ -285,8 +288,161 @@ function vDiferencias(v, x) {
     { h: 'fecha_hora', csv: r => r.p.fecha_hora }, { h: 'recipiente', csv: r => r.p.recipiente_id }, { h: 'producto', csv: r => rec(r.p.recipiente_id).producto },
     { h: 'procedimiento', csv: r => proc(r.p.tipo, r.p.turno) }, { h: 'unidad', csv: r => uP(r.p) ? 'u' : 'g' }, { h: 'neto_g', csv: r => Number(r.p.neto_g) },
     { h: 'anterior_neto_g', csv: r => r.a ? Number(r.a.neto_g) : '' }, { h: 'anterior_procedimiento', csv: r => r.a ? proc(r.a.tipo, r.a.turno) : '' },
-    { h: 'anterior_fecha', csv: r => r.a ? r.a.fecha_hora : '' }, { h: 'diferencia_g', csv: r => r.dif === null ? '' : r.dif }, { h: 'tipo', csv: r => r.tipo },
+    { h: 'anterior_fecha', csv: r => r.a ? r.a.fecha_hora : '' }, { h: 'reposicion', csv: r => r.repo || '' }, { h: 'diferencia_g', csv: r => r.dif === null ? '' : r.dif }, { h: 'tipo', csv: r => r.tipo },
     { h: 'responsable', csv: r => nomT(r.p.trabajadora_id) }], rows);
+}
+
+/* ---------- Reposiciones (entradas de stock) ---------- */
+/** Reposiciones vigentes: no anuladas. */
+function reposVigentes() {
+  const M = st.D.movimientos || [], anul = new Set(M.filter(m => m.anula_id).map(m => m.anula_id));
+  return M.filter(m => m.tipo === 'REPOSICION' && !anul.has(m.id));
+}
+function repoEntre(recId, desde, hasta) {
+  const a = new Date(desde).getTime(), b = new Date(hasta).getTime();
+  return reposVigentes().filter(m => m.recipiente_id === recId && new Date(m.fecha_hora).getTime() > a && new Date(m.fecha_hora).getTime() <= b)
+    .reduce((s, m) => s + Number(m.cantidad), 0);
+}
+function vReposiciones(v) {
+  const D = st.D, M = D.movimientos || [];
+  const anul = {}; M.filter(m => m.anula_id).forEach(m => anul[m.anula_id] = m);
+  const sucs = D.sucursales.filter(s => s.activa !== false && String(s.activa).toUpperCase() !== 'FALSE');
+  const suc = st.f.suc || (sucs.length === 1 ? sucs[0].id : '');
+  const prods = D.recipientes.filter(r => r.activo && r.sucursal_id === suc)
+    .sort((a, b) => (CC.esU(a) - CC.esU(b)) || a.producto.localeCompare(b.producto));
+  const opciones = '<option value="">Elija producto…</option>' + [[false, 'Se pesan (gramos)'], [true, 'Por unidades']].map(([u, t]) =>
+    `<optgroup label="${t}">${prods.filter(r => CC.esU(r) === u).map(r => `<option value="${esc(r.id)}">${esc(r.producto)}</option>`).join('')}</optgroup>`).join('');
+  const rows = M.filter(m => m.tipo === 'REPOSICION' && (!st.f.rec || m.recipiente_id === st.f.rec) && (!st.f.trab || m.trabajadora_id === st.f.trab) && okMed(m.recipiente_id))
+    .sort((a, b) => String(b.fecha_hora).localeCompare(String(a.fecha_hora)));
+  const cols = [
+    { h: 'Fecha y hora', v: m => fecha(m.fecha_hora), k: 'fecha_hora' }, { h: 'Sucursal', v: m => esc(m.sucursal_id), k: 'sucursal_id' },
+    { h: 'Producto', v: m => `<b>${esc(rec(m.recipiente_id).producto)}</b> <span class="mut">${esc(m.recipiente_id)}</span>`, csv: m => rec(m.recipiente_id).producto },
+    { h: 'Cantidad', num: 1, v: m => `<b>+${cant(m.cantidad, m.unidad === 'u')}</b>`, csv: m => Number(m.cantidad) }, { h: 'Unidad', v: null, k: 'unidad' },
+    { h: 'Método', v: m => MODOS_REPO[m.metodo] ? `${esc(MODOS_REPO[m.metodo])} <span class="mut">(${g(m.peso_despues_g)} − ${g(m.peso_antes_g)})</span>` : 'Escrito', csv: m => MODOS_REPO[m.metodo] || 'Escrito' },
+    { h: 'Antes g', v: null, csv: m => m.peso_antes_g === '' ? '' : Number(m.peso_antes_g) }, { h: 'Después g', v: null, csv: m => m.peso_despues_g === '' ? '' : Number(m.peso_despues_g) },
+    { h: 'Registró', v: m => esc(nomT(m.trabajadora_id)), csv: m => nomT(m.trabajadora_id) }, { h: 'Nota', v: m => esc(m.observacion), k: 'observacion' },
+    { h: 'Estado', v: m => anul[m.id] ? tag('Anulada: ' + anul[m.id].motivo_anulacion, '') : `<button class="sm sec" data-anular="${esc(m.id)}">Anular</button>`,
+      csv: m => anul[m.id] ? 'ANULADA: ' + anul[m.id].motivo_anulacion : 'VIGENTE' }];
+  v.innerHTML = barraSub(v, 'Reposición de stock', '', true) + `
+    <p class="mut" style="margin-top:0">Registre aquí lo que entra durante el día (llegó mercadería, se rellenó un envase). Así el siguiente pesaje o conteo no marca "aumento" y las diferencias descuentan lo repuesto. <b>Productos por unidades:</b> unidades que entraron. <b>Productos que se pesan:</b> gramos de producto agregados al envase.</p>
+    ${suc ? `<div class="card" style="display:grid;gap:8px;margin-bottom:14px"><h3 style="margin:0">Nueva reposición · ${esc((sucs.find(s => s.id === suc) || {}).nombre || suc)}</h3>
+      <div id="rpFilas" style="display:grid;gap:8px"></div>
+      <div class="row"><button class="sec sm" id="rpMas">+ Otro producto</button></div>
+      <div class="row"><button id="rpOk">Registrar reposición</button><span class="mut" id="rpMsg"></span></div></div>`
+      : '<p class="aviso warn">Elija una sucursal arriba para registrar una reposición.</p>'}
+    <h3 style="margin:4px 0 8px">Reposiciones del período</h3>` + tabla(cols.filter(c => c.v), rows);
+  $('#btnCsv').onclick = () => descargarCSV('reposiciones', cols, rows);
+  v.querySelectorAll('[data-anular]').forEach(b => b.onclick = () => anularRepo(b.dataset.anular));
+  if (!suc) return;
+  const cont = $('#rpFilas');
+  const fila = () => {
+    const d = document.createElement('div'); d.className = 'row'; d.style.cssText = 'gap:8px;align-items:center;flex-wrap:wrap';
+    d.innerHTML = `<select data-k="rec" style="flex:2;min-width:200px">${opciones}</select>
+      <input data-k="cant" type="number" min="0" step="1" inputmode="decimal" placeholder="Cantidad" style="width:120px"><span data-k="un" class="mut" style="width:16px">—</span>
+      <button class="sm hidden" data-k="bal" title="Pesar antes y después con la balanza">⚖ Balanza</button>
+      <input data-k="obs" placeholder="Nota (opcional), ej: llegó pedido" style="flex:2;min-width:160px"><button class="sm sec" data-k="del" aria-label="Quitar">✕</button>`;
+    const sel = d.querySelector('[data-k="rec"]'), inp = d.querySelector('[data-k="cant"]');
+    const bb = d.querySelector('[data-k="bal"]');
+    const limpiarBal = () => { delete d.dataset.bal; inp.readOnly = false; inp.title = ''; };
+    sel.onchange = () => { const u = CC.esU(rec(sel.value)); d.querySelector('[data-k="un"]').textContent = sel.value ? (u ? 'u' : 'g') : '—'; inp.step = u ? '1' : '0.01'; inp.placeholder = u ? 'Unidades' : 'Gramos';
+      bb.classList.toggle('hidden', !sel.value || u || typeof Balanza === 'undefined'); limpiarBal(); inp.value = ''; };
+    inp.oninput = limpiarBal;
+    bb.onclick = () => pesarRepo(rec(sel.value), res => {
+      d.dataset.bal = JSON.stringify(res); inp.value = res.cantidad; inp.readOnly = true;
+      inp.title = `${MODOS_REPO[res.metodo]}: ${g(res.peso_despues_g)} g − ${g(res.peso_antes_g)} g`;
+    });
+    d.querySelector('[data-k="del"]').onclick = () => { d.remove(); if (!cont.children.length) fila(); };
+    cont.appendChild(d);
+  };
+  fila();
+  $('#rpMas').onclick = fila;
+  $('#rpOk').onclick = async e => {
+    const items = [...cont.children].map(d => Object.assign({ id: crypto.randomUUID(), recipiente_id: d.querySelector('[data-k="rec"]').value, cantidad: d.querySelector('[data-k="cant"]').value, observacion: d.querySelector('[data-k="obs"]').value.trim() },
+      d.dataset.bal ? JSON.parse(d.dataset.bal) : {}))
+      .filter(it => it.recipiente_id || it.cantidad);
+    if (!items.length || items.some(it => !it.recipiente_id || !(Number(it.cantidad) > 0))) return aviso('Elija el producto y una cantidad mayor que 0 en cada fila', 'bad');
+    const res = items.map(it => `${rec(it.recipiente_id).producto}: +${cant(it.cantidad, CC.esU(rec(it.recipiente_id)))}`).join(' · ');
+    if (!(await CC.confirmar('¿Registrar reposición?', res, { si: 'Registrar' }))) return;
+    e.target.disabled = true;
+    try { const r = await llamar('reposicion_registrar', { sucursal_id: suc, items }); aviso(`${r.creados} reposición(es) registradas ✔`, 'ok'); await cargar(); }
+    catch (err) { e.target.disabled = false; aviso(err.message, 'bad', 6000); }
+  };
+}
+/* Reposición pesada con la balanza: tres formas (ver METODOS_REPO en el servidor). Agregado = después − antes. */
+let bal = null;
+const MODOS_REPO = {
+  BALANZA_TARA_VACIO: 'Envase o bolsa vacía (con TARA)',
+  BALANZA_TARA_CON_PRODUCTO: 'En el mismo envase con producto (con TARA)',
+  BALANZA_ENVASE_TARA: 'Envase vacío del producto (tara conocida)',
+  BALANZA: 'Balanza (antes / después)'
+};
+function pesarRepo(r, listo) {
+  bal = bal || new Balanza();
+  let modo = null, paso = 0;   // paso 1: balanza en 0 con el envase (modos TARA) · paso 2: leer lo agregado
+  const w = CC.ventana('Reposición con balanza · ' + r.producto, `<div data-c style="display:grid;gap:12px"></div>`,
+    { alCerrar: () => { bal.removeEventListener('peso', h); bal.removeEventListener('estado', h); } });
+  const C = w.el.querySelector('[data-c]'), P = s => w.el.querySelector(s);
+  const elegir = () => {
+    modo = null;
+    C.innerHTML = `<p style="margin:0">¿Cómo va a pesar lo que se repone?</p>
+      <button class="big sec" data-m="BALANZA_TARA_VACIO" style="display:grid;justify-items:start;text-align:left;gap:2px">1 · Envase o bolsa vacía <small style="display:block;font-weight:500">peso desconocido: se pone, se presiona TARA y se agrega el producto</small></button>
+      <button class="big sec" data-m="BALANZA_TARA_CON_PRODUCTO" style="display:grid;justify-items:start;text-align:left;gap:2px">2 · En el mismo envase con producto <small style="display:block;font-weight:500">se pone el envase como está, se presiona TARA y se agrega</small></button>
+      <button class="big sec" data-m="BALANZA_ENVASE_TARA" style="display:grid;justify-items:start;text-align:left;gap:2px">3 · Envase vacío del producto <small style="display:block;font-weight:500">tara conocida (${g(r.tara_g)} g): sin TARA, se pone el envase y se agrega el producto</small></button>`;
+    C.querySelectorAll('[data-m]').forEach(b => b.onclick = () => { modo = b.dataset.m; paso = modo === 'BALANZA_ENVASE_TARA' ? 2 : 1; pintar(); });
+  };
+  const pintar = () => {
+    const conTara = modo !== 'BALANZA_ENVASE_TARA';
+    const instr = modo === 'BALANZA_TARA_VACIO'
+      ? ['Ponga el envase o bolsa <b>vacía</b> en la balanza y presione <b>TARA</b>. Espere que marque <b>0,00</b>.', 'Agregue el producto que se repone.']
+      : modo === 'BALANZA_TARA_CON_PRODUCTO'
+        ? ['Ponga el envase <b>con el producto que tiene</b> (y su tapa) y presione <b>TARA</b>. Espere que marque <b>0,00</b>.', 'Agregue el producto que se repone y ponga la tapa.']
+        : ['', `<b>No presione TARA.</b> Ponga el envase <b>vacío</b> del producto y agregue el producto (con su tapa). La app descuenta la tara registrada (${g(r.tara_g)} g).`];
+    C.innerHTML = `<p class="mut" style="margin:0"><b>${esc(MODOS_REPO[modo])}</b> · <a href="#" data-volver>cambiar forma</a></p>
+      ${conTara ? `<ol style="margin:0;padding-left:20px;display:grid;gap:4px"><li style="${paso === 1 ? '' : 'opacity:.55'}">${instr[0]}</li><li style="${paso === 2 ? '' : 'opacity:.55'}">${instr[1]}</li></ol>` : `<p style="margin:0">${instr[1]}</p>`}
+      <div class="peso" data-p><div class="valor" data-v>—<small>g</small></div><span class="chip" data-e>Balanza sin conectar</span><button data-con>Conectar balanza</button></div>
+      <div class="cuenta"><div><span>Balanza</span><b data-rb>—</b></div><div><span>${conTara ? 'Descontado (TARA)' : '− Tara del envase'}</span><b>${conTara ? '0,00' : g(r.tara_g)}</b></div><div class="neto"><span>= Agregado</span><b data-rr>—</b></div></div>
+      ${paso === 1 ? '<button class="big" data-cero disabled>Listo: marca 0,00 con el envase encima</button>' : '<button class="big ok" data-ok disabled>Usar este valor</button>'}
+      ${conTara ? '<p class="aviso warn" style="margin:0">Al terminar, retire todo y <b>apague y encienda la balanza</b> para borrar la TARA antes del próximo pesaje.</p>' : ''}`;
+    P('[data-volver]').onclick = e => { e.preventDefault(); elegir(); };
+    P('[data-con]').onclick = () => bal.conectar();
+    if (P('[data-cero]')) P('[data-cero]').onclick = () => { paso = 2; pintar(); };
+    if (P('[data-ok]')) P('[data-ok]').onclick = () => {
+      const u = bal.ultimo, antes = modo === 'BALANZA_ENVASE_TARA' ? Number(r.tara_g) : 0;
+      w.cerrar(); listo({ metodo: modo, peso_antes_g: antes, peso_despues_g: u.g, cantidad: Math.round((u.g - antes) * 100) / 100 });
+    };
+    h();
+  };
+  const h = () => {
+    if (!modo || !P('[data-v]')) return;
+    const u = bal.ultimo, ok = !!(u && u.estable && !u.negativo), tara = modo === 'BALANZA_ENVASE_TARA' ? Number(r.tara_g) : 0;
+    P('[data-con]').classList.toggle('hidden', bal.conectada);
+    P('[data-v]').innerHTML = u ? `${g(u.g)}<small>g</small>` : '—<small>g</small>';
+    P('[data-rb]').textContent = u ? g(u.g) : '—';
+    const agregado = u ? Math.round((u.g - tara) * 100) / 100 : null;
+    P('[data-rr]').textContent = paso === 2 && u ? (agregado > 0 ? '+' + g(agregado) + ' g' : '—') : '—';
+    let txt = !u ? (bal.conectada ? 'Esperando datos…' : 'Balanza sin conectar') : u.negativo ? 'Peso negativo' : !u.estable ? 'Midiendo…' : '', cls = !u ? '' : u.negativo ? 'bad' : u.estable ? 'ok' : 'warn';
+    if (paso === 1 && ok) { const cero = Math.abs(u.g) <= 0.3; txt = cero ? 'En 0,00 ✔' : 'Presione TARA en la balanza'; cls = cero ? 'ok' : 'warn'; P('[data-cero]').disabled = !cero; }
+    else if (paso === 1) P('[data-cero]').disabled = true;
+    if (paso === 2) {
+      const bien = ok && agregado > 0;
+      if (ok) { txt = bien ? 'Estable ✔' : modo === 'BALANZA_ENVASE_TARA' ? 'Ponga el envase con el producto' : 'Agregue el producto'; cls = bien ? 'ok' : 'warn'; }
+      P('[data-ok]').disabled = !bien; P('[data-ok]').textContent = bien ? `Usar +${g(agregado)} g` : 'Usar este valor';
+    }
+    P('[data-e]').textContent = txt; P('[data-e]').className = 'chip ' + cls;
+    P('[data-p]').className = 'peso ' + (cls === 'ok' ? 'estable' : cls === 'bad' ? 'error' : cls === 'warn' ? 'midiendo' : '');
+  };
+  bal.addEventListener('peso', h); bal.addEventListener('estado', h);
+  elegir();
+}
+
+function anularRepo(id) {
+  const m = st.D.movimientos.find(x => x.id === id);
+  const w = CC.ventana('Anular reposición', `<p style="margin:0">${esc(rec(m.recipiente_id).producto)}: +${cant(m.cantidad, m.unidad === 'u')} (${fecha(m.fecha_hora)}). No se borra: queda registrada como anulada, con su nombre y el motivo.</p>
+    <label>Motivo<input id="anMot" placeholder="ej: se ingresó dos veces"></label><button class="danger" id="anOk">Anular</button>`);
+  w.el.querySelector('#anOk').onclick = async () => {
+    try { await llamar('reposicion_anular', { id, motivo: w.el.querySelector('#anMot').value }); w.cerrar(); aviso('Reposición anulada ✔', 'ok'); cargar(); }
+    catch (e) { aviso(e.message, 'bad'); }
+  };
 }
 
 /* ---------- 5. Incidencias ---------- */

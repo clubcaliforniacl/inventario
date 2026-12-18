@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.10.0';
+var VERSION = '0.11.2';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -28,6 +28,9 @@ var ESQUEMA = {
     'origen_id',   // 0.9.0: procedimiento del que se copió el valor (SIN_MOVIMIENTO / TRASPASO)
     'unidad'],     // 0.10.0: g (peso) o u (unidades: en neto_g va la cantidad contada, tara 0)
   Auditoria: ['fecha', 'usuario', 'accion', 'detalle'],
+  // 0.11.0: entradas de stock (reposición) registradas por administración. Solo se agregan filas; anular = fila nueva con anula_id.
+  Movimientos: ['id', 'fecha_hora', 'sucursal_id', 'recipiente_id', 'tipo', 'cantidad', 'unidad', 'trabajadora_id', 'observacion', 'anula_id', 'motivo_anulacion',
+    'metodo', 'peso_antes_g', 'peso_despues_g'],  // 0.11.1: reposición pesada con la balanza (cantidad = después − antes)
   // Índice (se sobrescribe): último pesaje vigente por recipiente y el del procedimiento anterior, para comparar rápido
   Ultimos: ['recipiente_id', 'procedimiento_id', 'pesaje_id', 'fecha_hora', 'neto_g', 'tipo', 'turno', 'ant_procedimiento_id', 'ant_neto_g', 'ant_tipo', 'ant_turno', 'ant_fecha_hora'],
   Config: ['clave', 'valor']
@@ -85,7 +88,9 @@ function setup() {
 function migrarEsquema_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   Object.keys(ESQUEMA).forEach(function (nombre) {
-    var sh = ss.getSheetByName(nombre); if (!sh || sh.getLastRow() === 0) return;
+    var sh = ss.getSheetByName(nombre);
+    if (!sh) { sh = ss.insertSheet(nombre); }   // hoja nueva de una versión posterior (ej. Movimientos)
+    if (sh.getLastRow() === 0) { sh.appendRow(ESQUEMA[nombre]); sh.setFrozenRows(1); sh.getRange(1, 1, 1, ESQUEMA[nombre].length).setFontWeight('bold'); return; }
     var cols = ESQUEMA[nombre], n = sh.getLastColumn();
     var actual = sh.getRange(1, 1, 1, Math.max(n, 1)).getValues()[0];
     for (var j = 0; j < cols.length; j++) if (actual[j] !== cols[j] && (j >= n || actual[j] === '')) sh.getRange(1, j + 1).setValue(cols[j]).setFontWeight('bold');
@@ -169,6 +174,8 @@ var ACCIONES = {
   procedimiento_terminar: ['USUARIO', accProcTerminar_],
   procedimiento_traspasar: ['USUARIO', accProcTraspasar_],
   procedimiento_entregar: ['USUARIO', accProcEntregar_],
+  reposicion_registrar: ['ADMIN', accReposicionRegistrar_],
+  reposicion_anular: ['ADMIN', accReposicionAnular_],
   panel_datos: ['ADMIN', accPanelDatos_],
   turnos_guardar: ['ADMIN', accTurnosGuardar_]
 };
@@ -411,7 +418,8 @@ function accProcEstado_(d, u) {
   var recs = tabla_('Recipientes').filter(function (r) { return r.sucursal_id === d.sucursal_id && verdad_(r.activo); }).map(limpiar_);
   recs.sort(porParte_);   // parte 1: lo que se pesa · parte 2: lo que se cuenta
   var ult = {}; tabla_('Ultimos').forEach(function (x) { ult[x.recipiente_id] = limpiar_(x); });
-  var res = { fecha: fecha, secuencia: secuencia, recipientes: recs, ultimos: ult, config: config_() };
+  var res = { fecha: fecha, secuencia: secuencia, recipientes: recs, ultimos: ult, config: config_(),
+    reposiciones: reposiciones_(d.sucursal_id).map(function (m) { return { recipiente_id: m.recipiente_id, fecha_hora: iso_(new Date(m.fecha_hora)), cantidad: Number(m.cantidad) }; }) };
   if (d.procedimiento_id) res.pesajes = pesajesVigentes_(d.procedimiento_id).map(limpiar_);
   return res;
 }
@@ -435,12 +443,13 @@ function accProcIniciar_(d, u) {
 }
 
 /** Calcula las alertas de un pesaje. Misma regla que usa la pantalla (js/pesaje.js). */
-function alertas_(bruto, tara, neto, tipo, procId, ult, cfg, unidades) {
+function alertas_(bruto, tara, neto, tipo, procId, ult, cfg, unidades, repo) {
   var a = [];
+  repo = Number(repo) || 0;   // reposiciones registradas después del pesaje de comparación
   if (unidades) {  // conteo: cualquier diferencia con el cierre o aumento se marca (tolerancia 0)
     var bu = base_(ult, procId);
     if (bu && bu.neto !== '' && bu.neto !== null) {
-      var du = neto - Number(bu.neto);
+      var du = neto - Number(bu.neto) - repo;
       if (tipo === 'APERTURA' && bu.tipo === 'CIERRE') { if (du !== 0) a.push('DIF_VS_CIERRE'); }
       else if (du > 0) a.push('AUMENTO');
     }
@@ -451,7 +460,7 @@ function alertas_(bruto, tara, neto, tipo, procId, ult, cfg, unidades) {
   var base = null;
   if (ult) base = ult.procedimiento_id !== procId ? { neto: ult.neto_g, tipo: ult.tipo } : (ult.ant_procedimiento_id ? { neto: ult.ant_neto_g, tipo: ult.ant_tipo } : null);
   if (base && base.neto !== '' && base.neto !== null && !a.length) {
-    var dif = neto - Number(base.neto);
+    var dif = neto - Number(base.neto) - repo;
     if (tipo === 'APERTURA' && base.tipo === 'CIERRE') { if (Math.abs(dif) > Number(cfg.apertura_vs_cierre_tol_g)) a.push('DIF_VS_CIERRE'); }
     else if (dif > Number(cfg.apertura_vs_cierre_tol_g)) a.push('AUMENTO');
     else if (-dif > 10 && -dif > Number(base.neto) * Number(cfg.dif_alerta_pct) / 100) a.push('DIF_GRANDE');
@@ -467,6 +476,8 @@ function accPesajesGuardar_(d, u) {
   var ultTabla = tabla_('Ultimos'), ult = {}; ultTabla.forEach(function (x) { ult[x.recipiente_id] = x; });
   var procs = {};
   var resultado = [];
+  var movs = {};   // reposiciones por sucursal (se leen una vez)
+  var repoDe = function (suc, recId, b) { if (!b) return 0; movs[suc] = movs[suc] || reposiciones_(suc); return sumaRepo_(movs[suc], recId, b.fecha); };
   lista.forEach(function (p) {
     if (!p.id) throw error_('Pesaje sin id');
     if (existentes[p.id]) { resultado.push({ id: p.id, duplicado: true, neto_g: existentes[p.id].neto_g, alerta: existentes[p.id].alerta }); return; }
@@ -487,20 +498,21 @@ function accPesajesGuardar_(d, u) {
       // Se repite el contenido del pesaje anterior. El valor lo calcula el servidor, no el equipo.
       var b = base_(ult[r.id], proc.id);
       if (!b) throw error_(r.producto + ': no hay un pesaje anterior para repetir. Péselo.');
-      neto = Math.round(Number(b.neto) * 100) / 100; bruto = Math.round((neto + tara) * 100) / 100;
+      // Sin ventas: lo anterior más lo repuesto desde entonces
+      neto = Math.round((Number(b.neto) + repoDe(proc.sucursal_id, r.id, b)) * 100) / 100; bruto = Math.round((neto + tara) * 100) / 100;
       alerta = ''; metodo = 'SIN_MOVIMIENTO'; origen = b.procedimiento_id;
     } else if (unidades) {
       // Conteo manual: la cantidad va en neto_g (y bruto_g), sin tara
       var c = Number(p.cantidad !== undefined ? p.cantidad : p.bruto_g);
       if (p.cantidad === '' || isNaN(c) || c < 0 || c > 100000 || Math.round(c) !== c) throw error_(r.producto + ': cantidad inválida (' + p.cantidad + '). Use un número entero de unidades.');
       bruto = neto = c; metodo = 'CONTEO';
-      alerta = alertas_(c, 0, c, proc.tipo, proc.id, ult[r.id], cfg, true);
+      alerta = alertas_(c, 0, c, proc.tipo, proc.id, ult[r.id], cfg, true, repoDe(proc.sucursal_id, r.id, base_(ult[r.id], proc.id)));
     } else {
       if (p.metodo === 'CONTEO') throw error_(r.producto + ' se pesa: no se puede registrar por conteo');
       bruto = Math.round(Number(p.bruto_g) * 100) / 100;
       if (isNaN(bruto) || bruto > 5000) throw error_('Peso inválido: ' + p.bruto_g);
       neto = Math.round((bruto - tara) * 100) / 100;
-      alerta = alertas_(bruto, tara, neto, proc.tipo, proc.id, ult[r.id], cfg);
+      alerta = alertas_(bruto, tara, neto, proc.tipo, proc.id, ult[r.id], cfg, false, repoDe(proc.sucursal_id, r.id, base_(ult[r.id], proc.id)));
     }
     var fila = { id: p.id, procedimiento_id: proc.id, fecha_hora: p.fecha_hora ? new Date(p.fecha_hora) : new Date(), sucursal_id: proc.sucursal_id,
       trabajadora_id: u.id, turno: proc.turno, tipo: proc.tipo, recipiente_id: r.id, bruto_g: bruto, tara_g: tara, neto_g: neto,
@@ -518,8 +530,8 @@ function accPesajesGuardar_(d, u) {
 /** Valor de comparación: el último pesaje de otro procedimiento (o el anterior a ese, si se corrige dentro del mismo). */
 function base_(u, procId) {
   if (!u) return null;
-  if (u.procedimiento_id !== procId) return { neto: u.neto_g, tipo: u.tipo, procedimiento_id: u.procedimiento_id };
-  return u.ant_procedimiento_id ? { neto: u.ant_neto_g, tipo: u.ant_tipo, procedimiento_id: u.ant_procedimiento_id } : null;
+  if (u.procedimiento_id !== procId) return { neto: u.neto_g, tipo: u.tipo, procedimiento_id: u.procedimiento_id, fecha: u.fecha_hora };
+  return u.ant_procedimiento_id ? { neto: u.ant_neto_g, tipo: u.ant_tipo, procedimiento_id: u.ant_procedimiento_id, fecha: u.ant_fecha_hora } : null;
 }
 
 /** Actualiza el índice Ultimos para un recipiente. */
@@ -585,6 +597,83 @@ function accProcEntregar_(d, u) {
   return { procedimiento: procPublico_(p, nombres_()) };
 }
 
+/* ====================== Reposición de stock (0.11.0) ====================== */
+
+/** Reposiciones vigentes (no anuladas) de una sucursal, de las últimas filas de Movimientos. */
+function reposiciones_(suc) {
+  var filas = tablaUltimas_('Movimientos', 3000);
+  var anuladas = {}; filas.forEach(function (m) { if (m.anula_id) anuladas[m.anula_id] = true; });
+  return filas.filter(function (m) { return m.sucursal_id === suc && m.tipo === 'REPOSICION' && !m.anula_id && !anuladas[m.id]; });
+}
+
+/**
+ * Formas de pesar una reposición con la balanza (cantidad = peso_despues_g − peso_antes_g):
+ * - BALANZA_TARA_VACIO: envase o bolsa vacía de peso desconocido, TARA en la balanza, luego el producto (antes = 0).
+ * - BALANZA_TARA_CON_PRODUCTO: el mismo envase con su producto, TARA, luego se agrega (antes = 0).
+ * - BALANZA_ENVASE_TARA: envase vacío del producto, sin TARA; antes = su tara registrada.
+ */
+var METODOS_REPO = { BALANZA_TARA_VACIO: 1, BALANZA_TARA_CON_PRODUCTO: 1, BALANZA_ENVASE_TARA: 1, BALANZA: 1 };
+
+/** Suma lo repuesto de un producto después de una fecha (la del pesaje de comparación). */
+function sumaRepo_(movs, recId, desde) {
+  var t = desde ? new Date(desde).getTime() : 0;
+  return movs.reduce(function (s, m) { return m.recipiente_id === recId && new Date(m.fecha_hora).getTime() > t ? s + Number(m.cantidad) : s; }, 0);
+}
+
+/**
+ * Registra entradas de stock durante el día (solo administración).
+ * cantidad: unidades (productos que se cuentan) o gramos de producto agregados (los que se pesan).
+ */
+function accReposicionRegistrar_(d, u) {
+  exigirSucursal_(u, d.sucursal_id);
+  var items = d.items || [];
+  if (!items.length) throw error_('Agregue al menos un producto');
+  var recs = {}; tabla_('Recipientes').forEach(function (r) { recs[r.id] = r; });
+  var existentes = {}; tablaUltimas_('Movimientos', 3000).forEach(function (m) { existentes[m.id] = true; });
+  var errores = [];
+  items.forEach(function (it, i) {
+    var r = recs[it.recipiente_id], c = Number(it.cantidad);
+    if (!r || r.sucursal_id !== d.sucursal_id || !verdad_(r.activo)) return errores.push('Fila ' + (i + 1) + ': producto no válido');
+    var un = esUnidades_(r);
+    if (METODOS_REPO[it.metodo]) {
+      if (un) return errores.push(r.producto + ': se cuenta por unidades, no con balanza');
+      var an = Number(it.peso_antes_g), de = Number(it.peso_despues_g);
+      if (isNaN(an) || isNaN(de) || an < 0 || de > 5000 || !(de > an)) return errores.push(r.producto + ': el peso después debe ser mayor que el de antes');
+      return;
+    }
+    if (!(c > 0) || (un && Math.round(c) !== c) || c > (un ? 100000 : 5000)) errores.push(r.producto + ': cantidad inválida (' + it.cantidad + (un ? ' u' : ' g') + ')');
+  });
+  if (errores.length) throw error_(errores.join(' · '));
+  var ahora = new Date(), creados = [];
+  items.forEach(function (it) {
+    var id = it.id || Utilities.getUuid();
+    if (existentes[id]) return;   // reenvío
+    var r = recs[it.recipiente_id], un = esUnidades_(r), bal = !!METODOS_REPO[it.metodo];
+    // Con balanza, la cantidad la calcula el servidor: después − antes
+    var an = bal ? Math.round(Number(it.peso_antes_g) * 100) / 100 : '', de = bal ? Math.round(Number(it.peso_despues_g) * 100) / 100 : '';
+    var c = bal ? Math.round((de - an) * 100) / 100 : Math.round(Number(it.cantidad) * 100) / 100;
+    agregar_('Movimientos', { id: id, fecha_hora: ahora, sucursal_id: d.sucursal_id, recipiente_id: r.id, tipo: 'REPOSICION', cantidad: c, unidad: un ? 'u' : 'g',
+      trabajadora_id: u.id, observacion: String(it.observacion || '').trim(), metodo: bal ? it.metodo : 'MANUAL', peso_antes_g: an, peso_despues_g: de });
+    auditar_(u.id, 'REPOSICION', r.id + ' +' + c + (un ? ' u' : ' g'));
+    creados.push(id);
+  });
+  return { creados: creados.length };
+}
+
+/** Anula una reposición mal ingresada: no se borra, se agrega una fila que la anula (con motivo). */
+function accReposicionAnular_(d, u) {
+  var filas = tablaUltimas_('Movimientos', 3000);
+  var m = filas.filter(function (x) { return x.id === d.id && !x.anula_id; })[0];
+  if (!m) throw error_('Reposición no encontrada');
+  exigirSucursal_(u, m.sucursal_id);
+  if (filas.some(function (x) { return x.anula_id === m.id; })) throw error_('Ya estaba anulada');
+  if (!String(d.motivo || '').trim()) throw error_('Indique el motivo de la anulación');
+  agregar_('Movimientos', { id: Utilities.getUuid(), fecha_hora: new Date(), sucursal_id: m.sucursal_id, recipiente_id: m.recipiente_id, tipo: 'ANULACION', cantidad: -Number(m.cantidad), unidad: m.unidad,
+    trabajadora_id: u.id, observacion: '', anula_id: m.id, motivo_anulacion: String(d.motivo).trim() });
+  auditar_(u.id, 'REPOSICION_ANULAR', m.id + ' (' + d.motivo + ')');
+  return { ok: true };
+}
+
 /**
  * Traspaso de turno: la apertura copia el cierre recién terminado, sin pesar.
  * Requiere a dos personas distintas (la que entra = sesión, la que entrega = co_trabajadora_id + co_pin),
@@ -606,6 +695,8 @@ function accProcTraspasar_(d, u) {
   if (cierre.estado !== 'COMPLETO') throw error_('El cierre anterior quedó incompleto: haga la apertura pesando.');
   var min = (new Date() - new Date(cierre.fin)) / 60000;
   if (min > Number(cfg.traspaso_max_min)) throw error_('El cierre terminó hace ' + Math.round(min) + ' min (máximo ' + cfg.traspaso_max_min + '): haga la apertura pesando.');
+  var repDesp = reposiciones_(d.sucursal_id).filter(function (m) { return new Date(m.fecha_hora) > new Date(cierre.fin); });
+  if (repDesp.length) throw error_('Hubo reposición de stock después del cierre: haga la apertura pesando y contando.');
   var co;  // la persona que entrega firma con su PIN (error con otro código para no cerrar la sesión abierta)
   try { co = verificarUsuario_(d.co_trabajadora_id, d.co_pin); }
   catch (e) { throw error_((e.codigo === 'BLOQUEO' ? e.message : 'PIN incorrecto de la segunda persona'), 'PIN_CO'); }
@@ -668,6 +759,7 @@ function accPanelDatos_(d) {
   return {
     rango: r, hoy: fechaOp_(new Date()), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,
     recipientes: tabla_('Recipientes').map(limpiar_),
+    movimientos: tabla_('Movimientos').filter(function (m) { return enRango_(m.fecha_hora, r) && (!suc || m.sucursal_id === suc); }).map(limpiar_),
     trabajadoras: tabla_('Trabajadoras').map(publicoUsuario_),
     sucursales: tabla_('Sucursales').map(limpiar_),
     turnos: tabla_('Turnos').map(limpiar_)
@@ -691,7 +783,7 @@ function accTurnosGuardar_(d, u) {
 function accExportar_(req) {
   var tok = PropertiesService.getScriptProperties().getProperty('TOKEN_API');
   if (!tok || req.token_api !== tok) return { ok: false, error: 'Token de API inválido', codigo: 'TOKEN' };
-  var mapa = { pesajes: 'Pesajes', procedimientos: 'Procedimientos', recipientes: 'Recipientes', historial_taras: 'HistorialTaras', trabajadoras: 'Trabajadoras', sucursales: 'Sucursales' };
+  var mapa = { movimientos: 'Movimientos', pesajes: 'Pesajes', procedimientos: 'Procedimientos', recipientes: 'Recipientes', historial_taras: 'HistorialTaras', trabajadoras: 'Trabajadoras', sucursales: 'Sucursales' };
   var hoja = mapa[req.tabla];
   if (!hoja) return { ok: false, error: 'Tabla inválida. Use: ' + Object.keys(mapa).join(', ') };
   var campoFecha = { Pesajes: 'fecha_hora', Procedimientos: 'fecha_operacional', HistorialTaras: 'fecha' }[hoja];
