@@ -110,7 +110,7 @@ async function cargarEstado(procId) {
 
 async function pantallaInicio() {
   pantallaEncendida(false);
-  st.vista = 'inicio'; st.proc = null; st.pesados = {};
+  st.vista = 'inicio'; st.proc = null; st.pesados = {}; st.actual = null;  // el nuevo procedimiento parte por el primero de la lista
   app.innerHTML = '<main><p class="mut">Cargando…</p></main>';
   try { st.est = await cargarEstado(); } catch (e) { return errorFatal(e); }
   const sec = st.est.secuencia;
@@ -154,7 +154,7 @@ function traspaso(s, ant) {
   const v = ventana('Traspaso de turno', `
     <p style="margin:0">La <b>${nombreProc(s.tipo, s.turno)}</b> tomará los valores del <b>${nombreProc(ant.tipo, ant.turno)}</b>${quien ? ` hecho por <b>${esc(quien)}</b>` : ''}, sin pesar.</p>
     <p class="aviso warn" style="margin:0">Úselo solo si las dos personas están presentes y <b>no hubo movimiento</b> desde el cierre.</p>
-    <label>Segunda persona (la otra que está presente)<select id="trQ">${otras.map(t => `<option value="${esc(t.id)}" ${t.nombre === quien ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label>
+    <label>${st.vista === 'fin' ? 'Persona que entra al turno' : 'Segunda persona (la otra que está presente)'}<select id="trQ">${otras.map(t => `<option value="${esc(t.id)}" ${t.nombre === quien ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label>
     <label>PIN de la segunda persona<input id="trP" type="password" inputmode="numeric" maxlength="4" autocomplete="off"></label>
     <label>Observación (opcional)<input id="trO" maxlength="200"></label>
     <button class="big ok" id="trOk">Aprobar traspaso</button>`);
@@ -562,12 +562,19 @@ function terminar() {
     if (faltan.length && !obs) return aviso('Escriba por qué faltan recipientes', 'bad');
     encolar('procedimiento_terminar', { id: st.proc.id, observaciones: obs });
     localStorage.removeItem(K_ACTIVO);
+    // Cierre completo seguido de una apertura: se ofrece el cambio de turno de inmediato (las dos presentes)
+    const sec = (st.est && st.est.secuencia) || [], iC = sec.findIndex(s => s.tipo === st.proc.tipo && s.turno === st.proc.turno);
+    const apSig = st.proc.tipo === 'CIERRE' && !faltan.length && iC >= 0 && sec[iC + 1] && sec[iC + 1].tipo === 'APERTURA' ? sec[iC + 1] : null;
     v.el.remove();
     st.vista = 'fin';
     app.innerHTML = `<main><section class="card" style="display:grid;gap:14px;max-width:560px;margin:40px auto;text-align:center">
       <h1>✔ ${nombreProc(st.proc.tipo, st.proc.turno)} terminado</h1><p>${ps.length} de ${recs().length} recipientes · ${sm} sin movimiento · ${man} manuales · ${al.length} con alerta</p>
-      <p class="mut" id="finCola"></p><button class="big" id="fSalir">Cerrar sesión</button><button class="sec" id="fVolver">Volver al inicio</button></section></main>`;
-    const fc = () => { const n = cola().length; const el = $('#finCola'); if (el) el.textContent = n ? `Enviando ${n} registros… no cierre esta ventana hasta que diga "Todo enviado".` : 'Todo enviado ✔'; };
+      <p class="mut" id="finCola"></p>${apSig ? `<div class="aviso ok" style="margin:0;display:grid;gap:8px;text-align:left"><span><b>¿Cambio de turno con las dos presentes?</b> Si pesaron y contaron juntas y no hay ventas entre medio, aprueben ahora que la <b>${nombreProc(apSig.tipo, apSig.turno)}</b> sea igual a este cierre: no se pesa dos veces.</span>
+        <button class="big ok" id="fTras" disabled>Aprobar ${nombreProc(apSig.tipo, apSig.turno)} igual a este cierre</button></div>` : ''}
+      <button class="big" id="fSalir">Cerrar sesión</button><button class="sec" id="fVolver">Volver al inicio</button></section></main>`;
+    const fc = () => { const n = cola().length; const el = $('#finCola'); if (el) el.textContent = n ? `Enviando ${n} registros… no cierre esta ventana hasta que diga "Todo enviado".` : 'Todo enviado ✔';
+      const ft = $('#fTras'); if (ft) ft.disabled = n > 0; };
+    if (apSig) $('#fTras').onclick = () => traspaso(apSig, { tipo: st.proc.tipo, turno: st.proc.turno, procedimiento: { trabajadora: st.user.nombre } });
     fc(); const t = setInterval(() => { if (!$('#finCola')) return clearInterval(t); fc(); }, 1000);
     $('#fSalir').onclick = () => { CC.cerrarSesion(); location.reload(); };
     $('#fVolver').onclick = () => { st.ceroOk = false; pantallaInicio(); };

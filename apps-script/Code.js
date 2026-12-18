@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.11.2';
+var VERSION = '0.11.3';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -710,7 +710,7 @@ function accProcTraspasar_(d, u) {
   var ahora = new Date(), id = d.id || Utilities.getUuid();
   var proc = { id: id, fecha_operacional: fecha, sucursal_id: d.sucursal_id, turno: d.turno, tipo: 'APERTURA', trabajadora_id: u.id,
     inicio: ahora, fin: ahora, duracion_min: 0, estado: 'COMPLETO', total_recipientes: activos.length, pesados: activos.length,
-    manuales: 0, alertas: 0, sin_movimiento: 0, traspaso_de: cierre.id, aprobado_por: co.id,
+    manuales: 0, alertas: 0, sin_movimiento: 0, traspaso_de: cierre.id, aprobado_por: co.id, participantes: u.id + ',' + co.id,
     observaciones: ('Traspaso de turno: se usa el ' + 'cierre ' + cierre.turno + ' de ' + (nom[cierre.trabajadora_id] || '') + ' (' + iso_(new Date(cierre.fin)).slice(11, 16) + '). Aprueban ' + (nom[u.id] || u.id) + ' y ' + co.nombre + '.' + (d.observaciones ? ' ' + String(d.observaciones).trim() : '')) };
   agregar_('Procedimientos', proc);
   var ult = {}; tabla_('Ultimos').forEach(function (x) { ult[x.recipiente_id] = x; });
