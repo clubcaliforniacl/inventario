@@ -554,11 +554,22 @@ function avisoDiferencias(c, obs, finalizar) {
   };
   const peso = d => Math.max(Math.abs(Number(d.diferencia) || 0), Math.abs(Number(d.dif_stock) || 0));
   const v = ventana(`${n} ${n === 1 ? 'producto no cuadra' : 'productos no cuadran'}`, `
-    <p class="aviso warn" style="margin:0">El cierre aún no termina. Revise estos productos: puede ser una venta sin registrar, un retiro, o un error al pesar o contar.</p>
+    <p class="aviso warn" style="margin:0">El cierre aún no termina. Revise estos productos: puede ser una venta sin registrar, un retiro, o un error al pesar o contar. Si faltó una venta, regístrela en el CRM y toque <b>Comparar de nuevo</b>.</p>
     <div style="display:grid;gap:8px;max-height:46vh;overflow:auto">${c.diferencias.slice().sort((a, b) => peso(b) - peso(a)).map(fila).join('')}</div>
-    <label>Explicación (opcional)<textarea id="dObs" placeholder="ej: venta registrada después">${esc(obs)}</textarea></label>
+    <button class="sec" id="dRe">Ya registré la venta: comparar de nuevo</button>
+    <label>Explicación (opcional)<textarea id="dObs" placeholder="ej: se rompió una unidad">${esc(obs)}</textarea></label>
     <button class="big ok" id="dOk">Terminar con ${n === 1 ? 'esta diferencia' : 'estas diferencias'}</button>`);
   v.el.querySelectorAll('[data-rev]').forEach(b => b.onclick = () => { st.obs = v.el.querySelector('#dObs').value.trim(); st.actual = b.dataset.rev; v.cerrar(); pintarActual(); pintarLista(); });
+  v.el.querySelector('#dRe').onclick = async e => {
+    const b = e.target, txt = b.textContent; b.disabled = true; b.textContent = 'Comparando…';
+    const c2 = await compararCrm();
+    if (!v.el.isConnected) return;      // cerró la ventana o terminó mientras comparaba
+    if (!c2 || !c2.disponible) { b.disabled = false; b.textContent = txt; return aviso('No se pudo comparar ahora. Intente de nuevo o termine igual.', 'warn', 6000); }
+    const nota = v.el.querySelector('#dObs').value.trim() || obs;
+    v.el.remove();
+    if (c2.diferencias.length) { aviso(`Quedan ${c2.diferencias.length} por revisar`, 'warn', 4000); return avisoDiferencias(c2, nota, finalizar); }
+    finalizar(nota, c2);
+  };
   v.el.querySelector('#dOk').onclick = () => finalizar(v.el.querySelector('#dObs').value.trim() || obs, c);
 }
 

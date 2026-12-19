@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.13.0';
+var VERSION = '0.13.1';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -37,13 +37,14 @@ var ESQUEMA = {
   Contraste: ['calculo_id', 'calculado', 'fecha', 'periodo', 'sucursal_id', 'nombre_crm', 'recipientes', 'producto', 'unidad', 'inicio', 'inicio_hora', 'reposicion', 'fin', 'fin_hora',
     'salida', 'vendido_crm', 'retiros_crm', 'diferencia', 'estado', 'sugerencia', 'calculado_por',
     'merma_pct', 'precio_prom', 'valor_merma',    // merma por ventas: % de lo vendido y en pesos (precio promedio = total vendido / cantidad)
-    'stock_crm', 'dif_stock', 'stock_estado', 'stock_origen', 'stock_hora'],  // stock del CRM al momento del cierre vs. lo pesado
+    'stock_crm', 'dif_stock', 'stock_estado', 'stock_origen', 'stock_hora',  // stock del CRM al momento del cierre vs. lo pesado
+    'venta_tarde'],  // 0.13.1: parte de vendido_crm que se registró en el CRM después del pesaje y antes de terminar el cierre
   // Foto del stock de la sucursal en el CRM, tomada apenas termina cada cierre (el CRM no guarda historial). Solo se agregan filas.
   StockCRM: ['foto_id', 'fecha_hora', 'fecha', 'sucursal_id', 'turno', 'procedimiento_id', 'origen', 'producto_crm', 'stock'],
   // 0.13.0: cada apertura y cierre terminado contra el stock online (CRM) llevado a la hora del pesaje; en cierres, además contra las ventas del turno.
   // Solo se agregan filas; vale el último calculo_id de cada procedimiento.
   ComparacionCRM: ['calculo_id', 'calculado', 'procedimiento_id', 'fecha', 'sucursal_id', 'turno', 'tipo', 'nombre_crm', 'recipientes', 'producto', 'unidad', 'fisico', 'hora',
-    'stock_crm', 'dif_stock', 'stock_estado', 'salida', 'vendido_crm', 'retiros_crm', 'diferencia', 'venta_estado'],
+    'stock_crm', 'dif_stock', 'stock_estado', 'salida', 'vendido_crm', 'retiros_crm', 'diferencia', 'venta_estado', 'venta_tarde'],
   // Índice (se sobrescribe): último pesaje vigente por recipiente y el del procedimiento anterior, para comparar rápido
   Ultimos: ['recipiente_id', 'procedimiento_id', 'pesaje_id', 'fecha_hora', 'neto_g', 'tipo', 'turno', 'ant_procedimiento_id', 'ant_neto_g', 'ant_tipo', 'ant_turno', 'ant_fecha_hora'],
   Config: ['clave', 'valor']
@@ -903,23 +904,37 @@ function inventarioDia_(datos, turno) {
   var porRec = {};
   todos.forEach(function (x) {
     if (reemplazados[x.id]) return;
-    var tipo = procs[x.procedimiento_id].tipo, h = hora(x), e = porRec[x.recipiente_id] = porRec[x.recipiente_id] || {};
+    var pr = procs[x.procedimiento_id], tipo = pr.tipo, h = hora(x), e = porRec[x.recipiente_id] = porRec[x.recipiente_id] || {};
     if (tipo === 'APERTURA' && (!e.ini || h < e.ini.h)) e.ini = { v: Number(x.neto_g), h: h };
-    if (tipo === 'CIERRE' && (!e.fin || h > e.fin.h)) e.fin = { v: Number(x.neto_g), h: h };
+    if (tipo === 'CIERRE' && (!e.fin || h > e.fin.h)) e.fin = { v: Number(x.neto_g), h: h, lim: pr.estado !== 'EN_CURSO' && pr.fin ? new Date(pr.fin) : new Date() };
   });
   var repos = datos.repos;
   var recs = datos.recs.filter(function (r) { return verdad_(r.activo) || porRec[r.id]; });
-  var desde = null, hasta = null;
+  var desde = null, hasta = null, lim = null;
   var items = recs.map(function (r) {
     var e = porRec[r.id] || {}, it = { rec: r, ini: e.ini || null, fin: e.fin || null, repo: 0 };
     if (it.ini && it.fin && it.fin.h > it.ini.h) {
       it.repo = repos.reduce(function (s, m) { var t = new Date(m.fecha_hora); return m.recipiente_id === r.id && t > it.ini.h && t <= it.fin.h ? s + Number(m.cantidad) : s; }, 0);
       if (!desde || it.ini.h < desde) desde = it.ini.h;
       if (!hasta || it.fin.h > hasta) hasta = it.fin.h;
+      if (!lim || it.fin.lim > lim) lim = it.fin.lim;
     }
     return it;
   });
-  return { items: items, desde: desde, hasta: hasta };
+  return { items: items, desde: desde, hasta: hasta, lim: lim };
+}
+
+/**
+ * Ventas hechas antes del pesaje pero registradas en el CRM después (entre el pesaje y el término del cierre).
+ * Solo se reconocen mientras falte producto sin venta y cada una acerque la cuenta; si no, se tratan como ventas posteriores al pesaje.
+ */
+function ventasTarde_(ventas, k, pesaje, lim, falta, tol) {
+  var t = 0;
+  if (!lim || !(falta > tol)) return 0;
+  ventas.filter(function (x) { var f = new Date(x.fecha); return normNombre_(x.producto) === k && f > pesaje && f <= lim; })
+    .sort(function (x, y) { return new Date(x.fecha) - new Date(y.fecha); })
+    .forEach(function (x) { var r = falta - t, q = Number(x.cantidad); if (q > 0 && r > tol && Math.abs(r - q) < r) t += q; });
+  return Math.round(t * 100) / 100;
 }
 
 /**
@@ -958,6 +973,9 @@ function contrasteArmar_(inv, crm, cfg, sinProducto, foto) {
     f.retiros_crm = r2((crm.retiros || []).filter(function (x) { return normNombre_(x.producto) === k && dentro(x, a, b); }).reduce(function (s, x) { return s + Number(x.cantidad); }, 0));
     f.diferencia = r2(f.salida - f.vendido_crm - f.retiros_crm);
     var tol = u ? 0 : Number(cfg.contraste_tol_g);
+    var lim = completos.reduce(function (m, it) { return it.fin.lim > m ? it.fin.lim : m; }, b);
+    var tarde = ventasTarde_(crm.ventas, k, b, lim, f.diferencia, tol);
+    if (tarde) { f.venta_tarde = tarde; f.vendido_crm = r2(f.vendido_crm + tarde); f.diferencia = r2(f.diferencia - tarde); }
     f.estado = Math.abs(f.diferencia) <= tol ? 'OK' : 'REVISAR';
     f.merma_pct = f.vendido_crm > 0 ? r2(100 * f.diferencia / f.vendido_crm) : '';
     // Merma en pesos: precio promedio del producto (sale_items.price es el total de la línea) en lo vendido del período, o del día leído
@@ -976,7 +994,7 @@ function contrasteArmar_(inv, crm, cfg, sinProducto, foto) {
             .reduce(function (s, m) { var t = String(m.tipo || '').toLowerCase(); return t === 'retiro' ? s + Number(m.cantidad) : t === 'ingreso' ? s - Number(m.cantidad) : s; }, v);
         };
         var est = foto.t >= b ? Number(foto.stock[k]) + neto(b, foto.t) : Number(foto.stock[k]) - neto(foto.t, b);
-        f.stock_crm = r2(est); f.dif_stock = r2(f.fin - f.stock_crm);
+        f.stock_crm = r2(est - tarde); f.dif_stock = r2(f.fin - f.stock_crm);
         f.stock_estado = Math.abs(f.dif_stock) <= tol ? 'OK' : 'REVISAR';
       }
       f.stock_origen = foto.origen; f.stock_hora = foto.t;
@@ -1067,7 +1085,7 @@ function contrasteEjecutar_(fecha, suc, quien) {
   var ahora0 = new Date();
   // Sin fotos (ej. antes de instalar el activador): se usa el stock actual, solo si el último cierre fue hace menos de 36 h
   var actual = !fotos.length && ahora0.getTime() - inv.hasta.getTime() <= 36 * 36e5;
-  var hastaDatos = actual ? ahora0 : ultFoto && ultFoto > inv.hasta ? ultFoto : inv.hasta;
+  var hastaDatos = actual ? ahora0 : new Date(Math.max(inv.hasta, inv.lim || 0, ultFoto || 0));
   var crm = crmLeer_(suc, inv.desde, inv.hasta, { hastaDatos: hastaDatos, stockActual: actual });
   var aClaves = function (st) { var o = {}; Object.keys(st).forEach(function (n) { var k = normNombre_(n); o[k] = (o[k] || 0) + Number(st[n]); }); return o; };
   var fotoActual = actual && crm.stock ? { stock: aClaves(crm.stock), t: crm.stock_hora ? new Date(crm.stock_hora) : ahora0, origen: 'ACTUAL' } : null;
@@ -1129,7 +1147,7 @@ function compararProc_(proc) {
   inv.items.forEach(function (it) {
     var k = claveCrm_(it.rec), x = it.ini || it.fin, gr = grupos[k] = grupos[k] || { recs: [], v: 0, h: null, falta: false };
     if (!x) { gr.falta = true; return; }
-    gr.recs.push(it.rec); gr.v += x.v;
+    gr.recs.push(it.rec); gr.v += x.v; if (x.lim) gr.lim = x.lim;
     if (!gr.h || x.h > gr.h) gr.h = x.h;
     if (!desde || x.h < desde) desde = x.h;
     if (!hasta || x.h > hasta) hasta = x.h;
@@ -1150,9 +1168,11 @@ function compararProc_(proc) {
     if (stock[k] === undefined) { f.stock_estado = 'NO_EN_CRM'; return f; }
     f.stock_crm = r2(stock[k] + suma(crm.ventas, k, gr.h) + suma(retiros, k, gr.h) - suma(ingresos, k, gr.h));
     if (gr.falta) { f.stock_estado = 'INCOMPLETO'; return f; }   // falta pesar otro envase del mismo producto
+    // Venta registrada después del pesaje: manda la cuenta de ventas del turno; si no hay apertura, la del stock
+    var v = ventas[k], tarde = v ? Number(v.venta_tarde) || 0 : ventasTarde_(crm.ventas, k, gr.h, gr.lim, r2(f.stock_crm - f.fisico), tol);
+    if (tarde) { f.venta_tarde = tarde; f.stock_crm = r2(f.stock_crm - tarde); }
     f.dif_stock = r2(f.fisico - f.stock_crm);
     f.stock_estado = Math.abs(f.dif_stock) <= tol ? 'OK' : 'REVISAR';
-    var v = ventas[k];
     if (v) { f.salida = v.salida; f.vendido_crm = v.vendido_crm; f.retiros_crm = v.retiros_crm; f.diferencia = v.diferencia; f.venta_estado = v.estado; }
     return f;
   });
