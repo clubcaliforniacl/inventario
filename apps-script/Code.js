@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.11.3';
+var VERSION = '0.12.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -19,7 +19,8 @@ var ESQUEMA = {
   Turnos: ['sucursal_id', 'dia_semana', 'turnos'],
   Trabajadoras: ['id', 'nombre', 'pin_hash', 'sucursales', 'rol', 'activa', 'fecha_registro'],
   Recipientes: ['id', 'producto', 'sucursal_id', 'orden', 'tara_g', 'activo', 'fecha_registro', 'fecha_verif_tara', 'categoria',
-    'medida'],  // 0.10.0: '' o PESO = se pesa (gramos) · UNIDADES = conteo manual (accesorios, unitarios)
+    'medida',    // 0.10.0: '' o PESO = se pesa (gramos) · UNIDADES = conteo manual (accesorios, unitarios)
+    'nombre_crm'],  // 0.12.0: nombre del producto en el CRM si no es igual al del inventario (vacío = mismo nombre)
   HistorialTaras: ['id', 'recipiente_id', 'fecha', 'tara_anterior_g', 'tara_nueva_g', 'metodo', 'tipo', 'motivo', 'trabajadora_id', 'paquete_hex'],
   Procedimientos: ['id', 'fecha_operacional', 'sucursal_id', 'turno', 'tipo', 'trabajadora_id', 'inicio', 'fin', 'duracion_min', 'estado', 'total_recipientes', 'pesados', 'manuales', 'alertas', 'observaciones',
     'sin_movimiento', 'traspaso_de', 'aprobado_por',  // columnas agregadas en 0.9.0 (al final, para no mover las existentes)
@@ -31,17 +32,33 @@ var ESQUEMA = {
   // 0.11.0: entradas de stock (reposición) registradas por administración. Solo se agregan filas; anular = fila nueva con anula_id.
   Movimientos: ['id', 'fecha_hora', 'sucursal_id', 'recipiente_id', 'tipo', 'cantidad', 'unidad', 'trabajadora_id', 'observacion', 'anula_id', 'motivo_anulacion',
     'metodo', 'peso_antes_g', 'peso_despues_g'],  // 0.11.1: reposición pesada con la balanza (cantidad = después − antes)
+  // 0.12.0: contraste diario inventario vs. ventas del CRM. Solo se agregan filas; recalcular = filas nuevas con otro calculo_id.
+  // periodo: DIA (primera apertura → último cierre) o el turno (AM, PM) cuando el día tiene dos turnos.
+  Contraste: ['calculo_id', 'calculado', 'fecha', 'periodo', 'sucursal_id', 'nombre_crm', 'recipientes', 'producto', 'unidad', 'inicio', 'inicio_hora', 'reposicion', 'fin', 'fin_hora',
+    'salida', 'vendido_crm', 'retiros_crm', 'diferencia', 'estado', 'sugerencia', 'calculado_por',
+    'merma_pct', 'precio_prom', 'valor_merma',    // merma por ventas: % de lo vendido y en pesos (precio promedio = total vendido / cantidad)
+    'stock_crm', 'dif_stock', 'stock_estado', 'stock_origen', 'stock_hora'],  // stock del CRM al momento del cierre vs. lo pesado
+  // Foto del stock de la sucursal en el CRM, tomada apenas termina cada cierre (el CRM no guarda historial). Solo se agregan filas.
+  StockCRM: ['foto_id', 'fecha_hora', 'fecha', 'sucursal_id', 'turno', 'procedimiento_id', 'origen', 'producto_crm', 'stock'],
   // Índice (se sobrescribe): último pesaje vigente por recipiente y el del procedimiento anterior, para comparar rápido
   Ultimos: ['recipiente_id', 'procedimiento_id', 'pesaje_id', 'fecha_hora', 'neto_g', 'tipo', 'turno', 'ant_procedimiento_id', 'ant_neto_g', 'ant_tipo', 'ant_turno', 'ant_fecha_hora'],
   Config: ['clave', 'valor']
 };
+
+/**
+ * Horario de los turnos (informado por administración, 2026-12-19). Solo se usa para la foto de stock de respaldo
+ * cuando un cierre no se registra: 15 minutos después del fin del turno.
+ *  Lunes a sábado: AM 09:30–16:00 · PM 15:00–21:00 (cambio de turno entre 15 y 16) · Domingo: turno único 10:00–17:00.
+ */
+var HORARIOS_TURNO = { AM: ['09:30', '16:00'], PM: ['15:00', '21:00'], UNICO: ['10:00', '17:00'] };
 
 var CONFIG_INICIAL = {
   tara_tolerancia_g: 0.3,         // diferencia aceptada al verificar una tara
   tara_min_g: 50, tara_max_g: 400, // rango razonable de taras
   apertura_vs_cierre_tol_g: 2,
   dif_alerta_pct: 30,
-  traspaso_max_min: 120            // el traspaso de turno solo vale si el cierre terminó hace menos de esto
+  traspaso_max_min: 120,           // el traspaso de turno solo vale si el cierre terminó hace menos de esto
+  contraste_tol_g: 2               // contraste con ventas: diferencia aceptada en productos que se pesan (en unidades no hay tolerancia)
 };
 
 /* ====================== Instalación ====================== */
@@ -177,7 +194,10 @@ var ACCIONES = {
   reposicion_registrar: ['ADMIN', accReposicionRegistrar_],
   reposicion_anular: ['ADMIN', accReposicionAnular_],
   panel_datos: ['ADMIN', accPanelDatos_],
-  turnos_guardar: ['ADMIN', accTurnosGuardar_]
+  turnos_guardar: ['ADMIN', accTurnosGuardar_],
+  // 0.12.0: contraste con el CRM. SIN_BLOQUEO: consultan el CRM fuera del bloqueo para no detener a las vendedoras.
+  contraste_calcular: ['ADMIN', accContrasteCalcular_, 'SIN_BLOQUEO'],
+  crm_nombres: ['ADMIN', accCrmNombres_, 'SIN_BLOQUEO']
 };
 
 function manejar_(req) {
@@ -194,6 +214,7 @@ function manejar_(req) {
       usuario = verificarUsuario_(req.usuario, req.pin);
       if (def[0] === 'ADMIN' && usuario.rol !== 'ADMIN') return { ok: false, error: 'Solo administración puede hacer esto', codigo: 'PERMISO' };
     }
+    if (def[2] === 'SIN_BLOQUEO') { var r0 = def[1](req.datos || {}, usuario) || {}; r0.ok = true; return r0; }
     var lock = LockService.getScriptLock();
     lock.waitLock(15000);
     try {
@@ -285,6 +306,7 @@ function accRecipienteEditar_(d, u) {
   if (d.producto !== undefined && String(d.producto).trim()) cambios.producto = String(d.producto).trim();
   if (d.activo !== undefined) cambios.activo = !!d.activo;
   if (d.categoria !== undefined) cambios.categoria = String(d.categoria).trim();
+  if (d.nombre_crm !== undefined && String(d.nombre_crm).trim() !== String(r.nombre_crm || '')) cambios.nombre_crm = String(d.nombre_crm).trim();
   if (d.orden !== undefined && Number(d.orden) !== Number(r.orden)) {
     // Mover a la posición pedida y renumerar el resto del recorrido (sin posiciones repetidas)
     var otros = tabla_('Recipientes').filter(function (x) { return x.sucursal_id === r.sucursal_id && verdad_(x.activo) && x.id !== r.id; })
@@ -757,8 +779,10 @@ function accPanelDatos_(d) {
     sucs.forEach(function (s) { secuenciaDia_(s.id, f).forEach(function (x) { esperado.push({ fecha: f, sucursal_id: s.id, tipo: x[0], turno: x[1] }); }); });
   }
   return {
-    rango: r, hoy: fechaOp_(new Date()), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,
+    rango: r, hoy: fechaOp_(new Date()), config: config_(), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,
     recipientes: tabla_('Recipientes').map(limpiar_),
+    contraste: contrasteVigente_(tabla_('Contraste').filter(function (c) { return enRango_(c.fecha, r) && (!suc || c.sucursal_id === suc); })),
+    crm: { instalado: typeof crmLeer_ === 'function', conectado: !!PropertiesService.getScriptProperties().getProperty('CRM_REFRESH_TOKEN') },
     movimientos: tabla_('Movimientos').filter(function (m) { return enRango_(m.fecha_hora, r) && (!suc || m.sucursal_id === suc); }).map(limpiar_),
     trabajadoras: tabla_('Trabajadoras').map(publicoUsuario_),
     sucursales: tabla_('Sucursales').map(limpiar_),
@@ -794,6 +818,292 @@ function accExportar_(req) {
     return o;
   });
   return { ok: true, tabla: req.tabla, version: VERSION, generado: iso_(new Date()), total: filas.length, filas: filas };
+}
+
+/* ====================== Contraste con ventas del CRM (0.12.0) ====================== */
+/*
+ * La lectura del CRM está en el archivo Contraste.gs (no se publica en GitHub). Ese archivo define:
+ *  - crmLeer_(sucursal_id, desde: Date, hasta: Date, {hastaDatos, stockActual}) →
+ *      { ventas: [{fecha, producto, cantidad, total}], movimientos: [{fecha, producto, cantidad, tipo}], retiros: [...],
+ *        posteriores: ventas y movimientos después de "hasta", stock: {nombre: cantidad} (stock actual) o null, stock_hora }
+ *  - crmStockSucursal_(sucursal_id) → {nombre: cantidad}  (stock actual de la sucursal)
+ *  - crmProductos_() → ['nombre', …]  (productos visibles del CRM)
+ * Aquí está todo el cálculo, que no depende del CRM y se prueba con datos de ejemplo.
+ */
+
+/** Nombre normalizado para comparar: minúsculas, sin tildes, sin espacios repetidos. */
+function normNombre_(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ]+/g, ' ').trim();
+}
+
+/** Parecido entre dos nombres (0 a 1), para sugerir a qué producto corresponde un nombre del CRM. */
+function parecido_(a, b) {
+  a = normNombre_(a); b = normNombre_(b);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.replace(/ /g, '') === b.replace(/ /g, '')) return 0.95;
+  var ta = a.split(' '), tb = b.split(' '), comunes = ta.filter(function (x) { return tb.indexOf(x) >= 0; }).length;
+  return comunes / (ta.length + tb.length - comunes);   // sin "contiene": "MAC x Runtz" no es "Runtz"
+}
+
+function sugerir_(nombre, opciones) {
+  var mejor = '', p = 0;
+  opciones.forEach(function (o) { var x = parecido_(nombre, o); if (x > p) { p = x; mejor = o; } });
+  return p >= 0.6 ? mejor : '';
+}
+
+/** Clave con que se busca un producto del inventario en el CRM. */
+function claveCrm_(r) { return normNombre_(r.nombre_crm || r.producto); }
+
+/**
+ * Inventario de un día por producto: primer pesaje/conteo de una APERTURA y último de un CIERRE,
+ * con su hora, y las reposiciones entre ambos. Las correcciones usan el valor nuevo con la hora del original.
+ */
+function datosDia_(fecha, suc) {
+  var procs = {};
+  tabla_('Procedimientos').forEach(function (p) { if (p.sucursal_id === suc && fechaTxt_(p.fecha_operacional) === fecha) procs[p.id] = p; });
+  return { procs: procs, pesajes: tabla_('Pesajes').filter(function (x) { return procs[x.procedimiento_id]; }),
+    recs: tabla_('Recipientes').filter(function (r) { return r.sucursal_id === suc; }), repos: reposiciones_(suc) };
+}
+
+/** turno: null = todo el día; 'AM' / 'PM' = solo la apertura y el cierre de ese turno. */
+function inventarioDia_(datos, turno) {
+  var procs = {};
+  Object.keys(datos.procs).forEach(function (id) { if (!turno || datos.procs[id].turno === turno) procs[id] = datos.procs[id]; });
+  var todos = datos.pesajes.filter(function (x) { return procs[x.procedimiento_id]; });
+  var porId = {}, reemplazados = {};
+  todos.forEach(function (x) { porId[x.id] = x; if (x.reemplaza_id) reemplazados[x.reemplaza_id] = true; });
+  var hora = function (x) { var o = x; while (o.reemplaza_id && porId[o.reemplaza_id]) o = porId[o.reemplaza_id]; return new Date(o.fecha_hora); };
+  var porRec = {};
+  todos.forEach(function (x) {
+    if (reemplazados[x.id]) return;
+    var tipo = procs[x.procedimiento_id].tipo, h = hora(x), e = porRec[x.recipiente_id] = porRec[x.recipiente_id] || {};
+    if (tipo === 'APERTURA' && (!e.ini || h < e.ini.h)) e.ini = { v: Number(x.neto_g), h: h };
+    if (tipo === 'CIERRE' && (!e.fin || h > e.fin.h)) e.fin = { v: Number(x.neto_g), h: h };
+  });
+  var repos = datos.repos;
+  var recs = datos.recs.filter(function (r) { return verdad_(r.activo) || porRec[r.id]; });
+  var desde = null, hasta = null;
+  var items = recs.map(function (r) {
+    var e = porRec[r.id] || {}, it = { rec: r, ini: e.ini || null, fin: e.fin || null, repo: 0 };
+    if (it.ini && it.fin && it.fin.h > it.ini.h) {
+      it.repo = repos.reduce(function (s, m) { var t = new Date(m.fecha_hora); return m.recipiente_id === r.id && t > it.ini.h && t <= it.fin.h ? s + Number(m.cantidad) : s; }, 0);
+      if (!desde || it.ini.h < desde) desde = it.ini.h;
+      if (!hasta || it.fin.h > hasta) hasta = it.fin.h;
+    }
+    return it;
+  });
+  return { items: items, desde: desde, hasta: hasta };
+}
+
+/**
+ * Arma las filas del contraste. Un producto del CRM puede corresponder a varios recipientes (ej. "AK-47" y "AK-47 2"): se suman.
+ * diferencia = salida del inventario − vendido − retiros (positiva = falta producto que no aparece vendido).
+ */
+function contrasteArmar_(inv, crm, cfg, sinProducto, foto) {
+  var r2 = function (n) { return Math.round(n * 100) / 100; };
+  var grupos = {}, orden = [];
+  inv.items.forEach(function (it) {
+    var k = claveCrm_(it.rec);
+    if (!grupos[k]) { grupos[k] = { k: k, items: [] }; orden.push(k); }
+    grupos[k].items.push(it);
+  });
+  var dentro = function (x, a, b) { var t = new Date(x.fecha); return t > a && t <= b; };
+  var nombresInv = inv.items.map(function (it) { return it.rec.producto; });
+  var filas = orden.map(function (k) {
+    var g = grupos[k], u = esUnidades_(g.items[0].rec);
+    var completos = g.items.filter(function (it) { return it.ini && it.fin && it.fin.h > it.ini.h; });
+    var f = { nombre_crm: g.items[0].rec.nombre_crm || g.items[0].rec.producto, recipientes: g.items.map(function (it) { return it.rec.id; }).join(','),
+      producto: g.items.map(function (it) { return it.rec.producto; }).join(' + '), unidad: u ? 'u' : 'g' };
+    if (!completos.length || completos.length < g.items.filter(function (it) { return it.ini || it.fin; }).length) {
+      var algo = g.items.some(function (it) { return it.ini || it.fin; });
+      f.estado = !algo ? 'SIN_REGISTROS' : g.items.some(function (it) { return !it.ini; }) ? 'SIN_APERTURA' : 'SIN_CIERRE';
+      if (!algo && !verdad_(g.items[0].rec.activo)) return null;
+      return f;
+    }
+    var a = completos.reduce(function (m, it) { return it.ini.h < m ? it.ini.h : m; }, completos[0].ini.h);
+    var b = completos.reduce(function (m, it) { return it.fin.h > m ? it.fin.h : m; }, completos[0].fin.h);
+    f.inicio = r2(completos.reduce(function (s, it) { return s + it.ini.v; }, 0));
+    f.fin = r2(completos.reduce(function (s, it) { return s + it.fin.v; }, 0));
+    f.reposicion = r2(completos.reduce(function (s, it) { return s + it.repo; }, 0));
+    f.inicio_hora = a; f.fin_hora = b;
+    f.salida = r2(f.inicio + f.reposicion - f.fin);
+    f.vendido_crm = r2(crm.ventas.filter(function (x) { return normNombre_(x.producto) === k && dentro(x, a, b); }).reduce(function (s, x) { return s + Number(x.cantidad); }, 0));
+    f.retiros_crm = r2((crm.retiros || []).filter(function (x) { return normNombre_(x.producto) === k && dentro(x, a, b); }).reduce(function (s, x) { return s + Number(x.cantidad); }, 0));
+    f.diferencia = r2(f.salida - f.vendido_crm - f.retiros_crm);
+    var tol = u ? 0 : Number(cfg.contraste_tol_g);
+    f.estado = Math.abs(f.diferencia) <= tol ? 'OK' : 'REVISAR';
+    f.merma_pct = f.vendido_crm > 0 ? r2(100 * f.diferencia / f.vendido_crm) : '';
+    // Merma en pesos: precio promedio del producto (sale_items.price es el total de la línea) en lo vendido del período, o del día leído
+    var conPrecio = function (filtro) { var xs = crm.ventas.filter(filtro); var q = xs.reduce(function (s, x) { return s + Number(x.cantidad); }, 0);
+      return q > 0 ? xs.reduce(function (s, x) { return s + (Number(x.total) || 0); }, 0) / q : 0; };
+    var precio = conPrecio(function (x) { return normNombre_(x.producto) === k && dentro(x, a, b); }) || conPrecio(function (x) { return normNombre_(x.producto) === k; });
+    if (precio > 0) { f.precio_prom = Math.round(precio); f.valor_merma = Math.round(f.diferencia * precio); }
+    // Stock de la sucursal en el CRM a la hora del cierre: foto tomada al cerrar, llevada a la hora del pesaje
+    // con las ventas, retiros e ingresos del CRM entre ambas horas (el CRM descuenta las ventas de su stock).
+    if (foto) {
+      if (foto.stock[k] === undefined) f.stock_estado = 'NO_EN_CRM';
+      else {
+        var neto = function (x0, x1) {
+          var v = crm.ventas.filter(function (x) { return normNombre_(x.producto) === k && dentro(x, x0, x1); }).reduce(function (s, x) { return s + Number(x.cantidad); }, 0);
+          return (crm.movimientos || []).filter(function (m) { return normNombre_(m.producto) === k && dentro(m, x0, x1); })
+            .reduce(function (s, m) { var t = String(m.tipo || '').toLowerCase(); return t === 'retiro' ? s + Number(m.cantidad) : t === 'ingreso' ? s - Number(m.cantidad) : s; }, v);
+        };
+        var est = foto.t >= b ? Number(foto.stock[k]) + neto(b, foto.t) : Number(foto.stock[k]) - neto(foto.t, b);
+        f.stock_crm = r2(est); f.dif_stock = r2(f.fin - f.stock_crm);
+        f.stock_estado = Math.abs(f.dif_stock) <= tol ? 'OK' : 'REVISAR';
+      }
+      f.stock_origen = foto.origen; f.stock_hora = foto.t;
+    } else if (crm.sinFoto) f.stock_estado = crm.sinFoto;
+    return f;
+  }).filter(Boolean);
+  // Ventas del CRM en el horario del inventario que no corresponden a ningún producto del inventario: hay que revisar el nombre
+  var sinProd = {};
+  if (inv.desde && sinProducto !== false) crm.ventas.forEach(function (x) {
+    var k = normNombre_(x.producto);
+    if (grupos[k] || !dentro(x, inv.desde, inv.hasta)) return;
+    sinProd[k] = sinProd[k] || { nombre_crm: String(x.producto).trim(), estado: 'SIN_PRODUCTO', vendido_crm: 0, unidad: '' };
+    sinProd[k].vendido_crm = r2(sinProd[k].vendido_crm + Number(x.cantidad));
+  });
+  Object.keys(sinProd).sort().forEach(function (k) { var f = sinProd[k]; f.sugerencia = sugerir_(f.nombre_crm, nombresInv); filas.push(f); });
+  return filas;
+}
+
+/* ---------- Foto del stock del CRM al cerrar cada turno ---------- */
+
+/** Fotos de stock de un día y sucursal: [{id, t, turno, procId, origen, stock: {clave: cantidad}}], por hora. */
+function fotosStockDia_(fecha, suc) {
+  var m = {};
+  tabla_('StockCRM').forEach(function (r) {
+    if (fechaTxt_(r.fecha) !== fecha || r.sucursal_id !== suc) return;
+    var f = m[r.foto_id] = m[r.foto_id] || { id: r.foto_id, t: new Date(r.fecha_hora), turno: r.turno, procId: r.procedimiento_id, origen: r.origen, stock: {} };
+    if (r.producto_crm) { var k = normNombre_(r.producto_crm); f.stock[k] = (f.stock[k] || 0) + Number(r.stock); }
+  });
+  return Object.keys(m).map(function (id) { return m[id]; }).sort(function (a, b) { return a.t - b.t; });
+}
+
+/**
+ * Qué fotos faltan ahora: una por cada cierre terminado hoy (origen CIERRE) y, de respaldo, una por turno
+ * 15 minutos después de su fin si ese turno todavía no tiene foto (origen HORARIO).
+ */
+function fotosPendientes_(ahora) {
+  var hoy = fechaOp_(ahora), hhmm = iso_(ahora).slice(11, 16);
+  var hechas = {};
+  tablaUltimas_('StockCRM', 3000).forEach(function (r) {
+    if (fechaTxt_(r.fecha) !== hoy) return;
+    if (r.procedimiento_id) hechas['P|' + r.procedimiento_id] = true;
+    hechas['T|' + r.sucursal_id + '|' + r.turno] = true;
+  });
+  var mas15 = function (h) { var p = h.split(':').map(Number), n = p[0] * 60 + p[1] + 15; return ('0' + Math.floor(n / 60)).slice(-2) + ':' + ('0' + n % 60).slice(-2); };
+  var out = [];
+  var sucs = tabla_('Sucursales').filter(function (s) { return verdad_(s.activa); });
+  tablaUltimas_('Procedimientos', 500).forEach(function (p) {
+    if (p.tipo !== 'CIERRE' || p.estado === 'EN_CURSO' || fechaTxt_(p.fecha_operacional) !== hoy || hechas['P|' + p.id]) return;
+    if (!sucs.some(function (s) { return s.id === p.sucursal_id; })) return;
+    out.push({ sucursal_id: p.sucursal_id, turno: p.turno, procedimiento_id: p.id, origen: 'CIERRE' });
+    hechas['T|' + p.sucursal_id + '|' + p.turno] = true;
+  });
+  sucs.forEach(function (s) {
+    secuenciaDia_(s.id, hoy).filter(function (x) { return x[0] === 'CIERRE'; }).forEach(function (x) {
+      var h = HORARIOS_TURNO[x[1]];
+      if (h && hhmm >= mas15(h[1]) && !hechas['T|' + s.id + '|' + x[1]]) out.push({ sucursal_id: s.id, turno: x[1], procedimiento_id: '', origen: 'HORARIO' });
+    });
+  });
+  return out;
+}
+
+/** Guarda una foto: solo los productos del CRM que corresponden a un producto del inventario de la sucursal. */
+function guardarFotoStock_(pend, stock, cuando) {
+  var claves = {};
+  tabla_('Recipientes').forEach(function (r) { if (r.sucursal_id === pend.sucursal_id && verdad_(r.activo)) claves[claveCrm_(r)] = true; });
+  var id = Utilities.getUuid(), base = { foto_id: id, fecha_hora: cuando, fecha: fechaOp_(cuando), sucursal_id: pend.sucursal_id, turno: pend.turno, procedimiento_id: pend.procedimiento_id, origen: pend.origen };
+  var nombres = Object.keys(stock).filter(function (n) { return claves[normNombre_(n)]; });
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    if (!nombres.length) agregar_('StockCRM', Object.assign({ producto_crm: '', stock: '' }, base));   // marca: foto tomada, sin coincidencias
+    nombres.forEach(function (n) { agregar_('StockCRM', Object.assign({ producto_crm: n, stock: Number(stock[n]) }, base)); });
+    auditar_('AUTOMATICO', 'FOTO_STOCK', pend.sucursal_id + ' ' + pend.turno + ' ' + pend.origen + ' · ' + nombres.length + ' productos');
+  } finally { lock.releaseLock(); }
+  return { foto_id: id, productos: nombres.length };
+}
+
+/** Calcula y guarda el contraste de un día. Lee el CRM sin bloquear la hoja; solo bloquea para escribir. */
+function contrasteEjecutar_(fecha, suc, quien) {
+  if (typeof crmLeer_ !== 'function') throw error_('Falta instalar Contraste.gs en Apps Script (ver LEEME).');
+  if (!/^\d{4}-\d\d-\d\d$/.test(String(fecha || ''))) throw error_('Fecha inválida');
+  if (!buscar_('Sucursales', 'id', suc)) throw error_('Sucursal no existe');
+  var datos = datosDia_(fecha, suc), cfg = config_();
+  var inv = inventarioDia_(datos, null);
+  if (!inv.desde) throw error_('El ' + fecha + ' no tiene apertura y cierre del mismo producto en ' + suc + '.');
+  var fotos = fotosStockDia_(fecha, suc);
+  var ultFoto = fotos.reduce(function (m, x) { return !m || x.t > m ? x.t : m; }, null);
+  var ahora0 = new Date();
+  // Sin fotos (ej. antes de instalar el activador): se usa el stock actual, solo si el último cierre fue hace menos de 36 h
+  var actual = !fotos.length && ahora0.getTime() - inv.hasta.getTime() <= 36 * 36e5;
+  var hastaDatos = actual ? ahora0 : ultFoto && ultFoto > inv.hasta ? ultFoto : inv.hasta;
+  var crm = crmLeer_(suc, inv.desde, inv.hasta, { hastaDatos: hastaDatos, stockActual: actual });
+  var aClaves = function (st) { var o = {}; Object.keys(st).forEach(function (n) { var k = normNombre_(n); o[k] = (o[k] || 0) + Number(st[n]); }); return o; };
+  var fotoActual = actual && crm.stock ? { stock: aClaves(crm.stock), t: crm.stock_hora ? new Date(crm.stock_hora) : ahora0, origen: 'ACTUAL' } : null;
+  crm.sinFoto = 'SIN_FOTO';
+  var cierres = Object.keys(datos.procs).map(function (id) { return datos.procs[id]; })
+    .filter(function (p) { return p.tipo === 'CIERRE' && p.estado !== 'EN_CURSO'; }).sort(function (x, y) { return new Date(x.fin) - new Date(y.fin); });
+  var fotoDe = function (turno) {
+    var cs = fotos.filter(function (x) { return !turno || x.turno === turno; });
+    return cs.filter(function (x) { return x.origen === 'CIERRE'; }).pop() || cs.pop() || fotoActual;
+  };
+  var turnoFinal = cierres.length ? cierres[cierres.length - 1].turno : null;
+  var fDia = fotoDe(turnoFinal);
+  var filas = contrasteArmar_(inv, crm, cfg, true, fDia).map(function (f) { f.periodo = 'DIA'; return f; });
+  var dia = filas.length, revisar = filas.filter(function (f) { return f.estado !== 'OK'; }).length;
+  // Por turno, solo si el día tuvo dos turnos (en turno único el día ya es el turno)
+  var turnos = {};
+  Object.keys(datos.procs).forEach(function (id) { turnos[datos.procs[id].turno] = true; });
+  if (turnos.AM && turnos.PM) ['AM', 'PM'].forEach(function (t) {
+    var it = inventarioDia_(datos, t);
+    if (!it.desde) return;
+    var ft = fotos.filter(function (x) { return x.turno === t; }).length ? fotoDe(t) : (t === turnoFinal ? fotoActual : null);
+    contrasteArmar_(it, crm, cfg, false, ft).forEach(function (f) { f.periodo = t; filas.push(f); });
+  });
+  var id = Utilities.getUuid(), ahora = new Date();
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    filas.forEach(function (f) {
+      agregar_('Contraste', Object.assign({ calculo_id: id, calculado: ahora, fecha: fecha, sucursal_id: suc, calculado_por: quien }, f));
+    });
+    auditar_(quien, 'CONTRASTE', suc + ' ' + fecha + ' · ' + filas.length + ' filas · ' + crm.ventas.length + ' líneas de venta · stock CRM: ' + (fDia ? fDia.origen + ' ' + iso_(fDia.t) : 'sin foto'));
+  } finally { lock.releaseLock(); }
+  return { calculo_id: id, filas: dia, revisar: revisar, turnos: filas.length > dia,
+    stock: fDia ? fDia.origen : 'SIN_FOTO', fotos: fotos.length,
+    revisar_turnos: filas.slice(dia).filter(function (f) { return f.estado === 'REVISAR'; }).length };
+}
+
+function accContrasteCalcular_(d, u) {
+  exigirSucursal_(u, d.sucursal_id);
+  return contrasteEjecutar_(d.fecha, d.sucursal_id, u.id);
+}
+
+/** Último cálculo de cada día y sucursal (los anteriores quedan guardados en la hoja). */
+function contrasteVigente_(filas) {
+  var ult = {};
+  filas.forEach(function (c) { var k = fechaTxt_(c.fecha) + '|' + c.sucursal_id, t = new Date(c.calculado).getTime(); if (!ult[k] || t > ult[k].t) ult[k] = { t: t, id: c.calculo_id }; });
+  return filas.filter(function (c) { return ult[fechaTxt_(c.fecha) + '|' + c.sucursal_id].id === c.calculo_id; })
+    .map(function (c) { var o = limpiar_(c); o.fecha = fechaTxt_(c.fecha); return o; });
+}
+
+/** Revisión de nombres: productos del inventario que no están en el CRM y productos del CRM sin producto en el inventario. */
+function accCrmNombres_(d, u) {
+  exigirSucursal_(u, d.sucursal_id);
+  if (typeof crmProductos_ !== 'function') throw error_('Falta instalar Contraste.gs en Apps Script (ver LEEME).');
+  var crm = crmProductos_(), porClave = {};
+  crm.forEach(function (n) { porClave[normNombre_(n)] = n; });
+  var recs = tabla_('Recipientes').filter(function (r) { return r.sucursal_id === d.sucursal_id && verdad_(r.activo); });
+  var usadas = {};
+  var sinCrm = recs.filter(function (r) { var k = claveCrm_(r); usadas[k] = true; return !porClave[k]; })
+    .map(function (r) { return { id: r.id, producto: r.producto, nombre_crm: r.nombre_crm || '', sugerencia: sugerir_(r.producto, crm) }; });
+  var sinInv = crm.filter(function (n) { return !usadas[normNombre_(n)]; }).sort();
+  return { sin_crm: sinCrm, sin_inventario: sinInv, total_crm: crm.length };
 }
 
 /* ====================== Seguridad ====================== */

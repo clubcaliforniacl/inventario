@@ -82,7 +82,8 @@
   const cache = {};
   const g = {
     SpreadsheetApp: { getActiveSpreadsheet: () => ss },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: k => db.props[k] || null, setProperty(k, v) { db.props[k] = v; persist(); } }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: k => db.props[k] || null, setProperty(k, v) { db.props[k] = v; persist(); },
+      setProperties(o) { Object.assign(db.props, o); persist(); }, deleteProperty(k) { delete db.props[k]; persist(); } }) },
     CacheService: { getScriptCache: () => ({
       get: k => cache[k] && cache[k].exp > Date.now() ? cache[k].v : null,
       put(k, v, s) { cache[k] = { v, exp: Date.now() + s * 1000 }; }, remove(k) { delete cache[k]; } }) },

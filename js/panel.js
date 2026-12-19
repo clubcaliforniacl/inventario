@@ -13,7 +13,7 @@ const sumaDias = (f, n) => new Date(Date.parse(f + 'T12:00:00Z') + n * 864e5).to
 const ALERTA_TXT = { NEGATIVO: 'Negativo (TARA)', BRUTO_MENOR_TARA: 'Bruto < tara', DIF_VS_CIERRE: 'No coincide con cierre', AUMENTO: 'Aumentó', DIF_GRANDE: 'Bajó mucho' };
 const MAX_FILAS = 500;
 
-const st = { user: null, tab: 'cump', D: null, f: { desde: sumaDias(hoyLocal(), -6), hasta: hoyLocal(), suc: '', trab: '', rec: '', med: '' },
+const st = { user: null, tab: 'inv', D: null, f: { desde: sumaDias(hoyLocal(), -6), hasta: hoyLocal(), suc: '', trab: '', rec: '', med: '' },
   opc: { soloAlertas: false, soloManuales: false, reemplazados: false, soloRelevantes: false } };
 
 /* ---------- utilidades ---------- */
@@ -88,7 +88,7 @@ async function cargar() {
   }
 }
 
-const TABS = [['cump', 'Cumplimiento'], ['proc', 'Procedimientos'], ['pes', 'Pesajes'], ['dif', 'Diferencias'], ['rep', 'Reposiciones'], ['inc', 'Incidencias'], ['tar', 'Taras'], ['conf', 'Turnos']];
+const TABS = [['inv', 'Inventarios'], ['cump', 'Cumplimiento'], ['proc', 'Procedimientos'], ['pes', 'Pesajes'], ['dif', 'Diferencias'], ['rep', 'Reposiciones'], ['crm', 'Ventas CRM'], ['inc', 'Incidencias'], ['tar', 'Taras'], ['conf', 'Turnos']];
 function render() {
   app.innerHTML = `<main>
     <section class="card" style="display:grid;gap:12px">
@@ -130,12 +130,91 @@ function pintarFiltros() {
 function pintar() {
   if (!st.D) return;
   const v = $('#vista'), x = derivados();
-  ({ cump: vCumplimiento, proc: vProcedimientos, pes: vPesajes, dif: vDiferencias, rep: vReposiciones, inc: vIncidencias, tar: vTaras, conf: vTurnos })[st.tab](v, x);
+  ({ inv: vInventarios, cump: vCumplimiento, proc: vProcedimientos, pes: vPesajes, dif: vDiferencias, rep: vReposiciones, crm: vContraste, inc: vIncidencias, tar: vTaras, conf: vTurnos })[st.tab](v, x);
 }
 function barraSub(v, titulo, extra, csv) {
   return `<div class="sub"><h2>${titulo}</h2><div class="row">${extra || ''}${csv ? '<button class="sec sm" id="btnCsv">Descargar para Excel (CSV)</button>' : ''}</div></div>`;
 }
 function chk(id, txt, on) { return `<label class="chk"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}>${txt}</label>`; }
+
+/* ---------- Inventarios: vista limpia por día (0.12.0) ---------- */
+/** Una fila por producto y una columna por procedimiento del día (apertura/cierre), más los ingresos del día. */
+function vInventarios(v) {
+  const D = st.D;
+  const sucs = D.sucursales.filter(s => s.activa !== false && String(s.activa).toUpperCase() !== 'FALSE');
+  const suc = st.f.suc || (sucs.length === 1 ? sucs[0].id : '');
+  if (!suc) { v.innerHTML = barraSub(v, 'Inventarios por turno', '', false) + '<p class="aviso warn">Elija una sucursal arriba.</p>'; return; }
+  const tope = st.f.hasta < D.hoy ? st.f.hasta : D.hoy;
+  if (!st.f.dia || st.f.dia > tope || st.f.dia < st.f.desde) st.f.dia = tope;
+  const dia = st.f.dia;
+  // Columnas: lo esperado por el calendario de ese día, más procedimientos fuera de calendario
+  const esp = D.esperado.filter(e => e.fecha === dia && e.sucursal_id === suc);
+  const procsDia = D.procedimientos.filter(p => p.fecha_operacional === dia && p.sucursal_id === suc).sort((a, b) => String(a.inicio).localeCompare(String(b.inicio)));
+  const usados = new Set();
+  const colsP = esp.map(e => {
+    const ps = procsDia.filter(p => p.tipo === e.tipo && p.turno === e.turno); ps.forEach(p => usados.add(p.id));
+    return { tipo: e.tipo, turno: e.turno, p: ps.filter(p => p.estado !== 'EN_CURSO').pop() || ps[0] || null };
+  }).concat(procsDia.filter(p => !usados.has(p.id)).map(p => ({ tipo: p.tipo, turno: p.turno, p })));
+  const pes = {};
+  D.pesajes.filter(x => x.vigente && x.sucursal_id === suc).forEach(x => { pes[x.procedimiento_id + '|' + x.recipiente_id] = x; });
+  const corregido = new Set(D.pesajes.filter(x => x.reemplaza_id).map(x => x.procedimiento_id + '|' + x.recipiente_id));
+  const ingresos = reposVigentes().filter(m => m.sucursal_id === suc && String(m.fecha_hora).slice(0, 10) === dia);
+  const ingDe = id => ingresos.filter(m => m.recipiente_id === id).reduce((s, m) => s + Number(m.cantidad), 0);
+  const prods = D.recipientes.filter(r => r.sucursal_id === suc && (r.activo || colsP.some(c => c.p && pes[c.p.id + '|' + r.id])) && okMed(r.id) && (!st.f.rec || r.id === st.f.rec))
+    .sort((a, b) => (CC.esU(a) - CC.esU(b)) || Number(a.orden) - Number(b.orden));
+  const celda = (c, r) => {
+    const x = c.p && pes[c.p.id + '|' + r.id];
+    if (!x) return { html: c.p ? '<span class="mut">—</span>' : '', v: '' };
+    const marcas = (x.metodo === 'MANUAL' ? ' <span title="Escrito a mano" class="mut">✎</span>' : '') + (corregido.has(c.p.id + '|' + r.id) ? ' <span title="Corregido" class="mut">↺</span>' : '')
+      + (x.metodo === 'TRASPASO' || x.metodo === 'SIN_MOVIMIENTO' ? ' <span title="Copiado sin pesar (traspaso o sin movimiento)" class="mut">⇄</span>' : '');
+    const txt = cant(x.neto_g, CC.esU(r));
+    return { html: (x.alerta ? `<span class="st warn" title="${esc(x.alerta.split(',').map(a => ALERTA_TXT[a] || a).join(', '))}">${txt}</span>` : txt) + marcas, v: Number(x.neto_g) };
+  };
+  /** Salida = primera apertura + ingresos entre medio − último cierre (del día, o de un turno). */
+  const salida = (r, turno) => {
+    const cs = colsP.filter(c => !turno || c.turno === turno);
+    const ini = cs.filter(c => c.tipo === 'APERTURA').map(c => c.p && pes[c.p.id + '|' + r.id]).find(Boolean);
+    const fin = cs.filter(c => c.tipo === 'CIERRE').map(c => c.p && pes[c.p.id + '|' + r.id]).filter(Boolean).pop();
+    if (!ini || !fin || new Date(fin.fecha_hora) <= new Date(ini.fecha_hora)) return null;
+    return Math.round((Number(ini.neto_g) + repoEntre(r.id, ini.fecha_hora, fin.fecha_hora) - Number(fin.neto_g)) * 100) / 100;
+  };
+  const dosTurnos = colsP.some(c => c.turno === 'AM') && colsP.some(c => c.turno === 'PM');
+  const cabeza = c => { if (!c.p) return `${proc(c.tipo, c.turno)}<br><span class="mut" style="font-weight:400">no realizado</span>`;
+    const [cl, ic] = EST[c.p.estado] || ['', '']; const quien = [nomT(c.p.trabajadora_id)].concat(otros(c.p).map(nomT)).join(', ');
+    return `${proc(c.tipo, c.turno)} <span class="st ${cl}" style="padding:0 5px"><i>${ic}</i></span><br><span class="mut" style="font-weight:400">${esc(quien)} · ${hora(c.p.fin || c.p.inicio)}</span>`; };
+  const cols = [{ h: 'Producto', v: r => `<b>${esc(r.producto)}</b>`, csv: r => r.producto }]
+    .concat(colsP.map(c => ({ h: proc(c.tipo, c.turno), hh: cabeza(c), num: 1, v: r => celda(c, r).html, csv: r => celda(c, r).v })))
+    .concat([{ h: 'Ingresos', num: 1, v: r => ingDe(r.id) ? `<b>+${cant(ingDe(r.id), CC.esU(r))}</b>` : '', csv: r => ingDe(r.id) || '' }])
+    .concat(dosTurnos ? ['AM', 'PM'].map(t => ({ h: 'Salió ' + t, hh: `Salió ${t}<br><span class="mut" style="font-weight:400">turno</span>`, num: 1,
+      v: r => { const s = salida(r, t); return s === null ? '' : cant(s, CC.esU(r)); }, csv: r => salida(r, t) ?? '' })) : [])
+    .concat([{ h: 'Salió en el día', num: 1, v: r => { const s = salida(r); return s === null ? '' : `<b>${cant(s, CC.esU(r))}</b>`; }, csv: r => salida(r) ?? '' }]);
+  const tablaInv = rows => `<div class="scroll"><table class="inv"><thead><tr>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${c.hh || esc(c.h)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${cols.map(c => `<td class="${c.num ? 'num' : ''}">${c.v(r) ?? ''}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="mut">Sin productos.</td></tr>`}</tbody></table></div>`;
+  const pesan = prods.filter(r => !CC.esU(r)), unid = prods.filter(r => CC.esU(r));
+  // Lista general de ingresos del período
+  const ingPer = reposVigentes().filter(m => m.sucursal_id === suc && okMed(m.recipiente_id) && (!st.f.rec || m.recipiente_id === st.f.rec)).sort((a, b) => String(b.fecha_hora).localeCompare(String(a.fecha_hora)));
+  const colsIng = [{ h: 'Fecha y hora', v: m => fecha(m.fecha_hora), k: 'fecha_hora' }, { h: 'Producto', v: m => `<b>${esc(rec(m.recipiente_id).producto)}</b>`, csv: m => rec(m.recipiente_id).producto },
+    { h: 'Cantidad', num: 1, v: m => `<b>+${cant(m.cantidad, m.unidad === 'u')}</b>`, csv: m => Number(m.cantidad) }, { h: 'Unidad', v: null, k: 'unidad' },
+    { h: 'Registró', v: m => esc(nomT(m.trabajadora_id)), csv: m => nomT(m.trabajadora_id) }, { h: 'Nota', v: m => esc(m.observacion), k: 'observacion' }];
+  const dias = []; for (let f = st.f.desde; f <= tope; f = sumaDias(f, 1)) dias.push(f);
+  const nomDia = f => new Date(f + 'T12:00:00').toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long' });
+  v.innerHTML = barraSub(v, 'Inventarios por turno', '<button class="sec sm" id="csvIng">Ingresos (CSV)</button>', true) + `
+    <div class="row" style="gap:8px;align-items:center;margin-bottom:10px">
+      <button class="sec sm" id="dAnt" ${dia <= st.f.desde ? 'disabled' : ''} aria-label="Día anterior">◀</button>
+      <select id="dSel">${dias.slice().reverse().map(f => `<option value="${f}" ${f === dia ? 'selected' : ''}>${esc(nomDia(f))}</option>`).join('')}</select>
+      <button class="sec sm" id="dSig" ${dia >= tope ? 'disabled' : ''} aria-label="Día siguiente">▶</button>
+      <span class="mut">${esc(nomS(suc))}</span></div>
+    ${pesan.length ? `<h3 class="inv-h">Se pesan <span class="mut">(gramos de producto, sin envase)</span></h3>${tablaInv(pesan)}` : ''}
+    ${unid.length ? `<h3 class="inv-h">Por unidades</h3>${tablaInv(unid)}` : ''}
+    <p class="mut" style="font-size:13px">✎ escrito a mano · ↺ corregido · ⇄ copiado sin pesar (traspaso o sin movimiento) · <span class="st warn">amarillo</span> con alerta. Salió = apertura + ingresos − cierre (del turno, o del día: primera apertura y último cierre).</p>
+    <h3 class="inv-h" style="margin-top:22px">Ingresos del período <span class="mut">(${esc(st.f.desde)} a ${esc(st.f.hasta)} · ${ingPer.length})</span></h3>
+    ${tabla(colsIng.filter(c => c.v), ingPer)}`;
+  const ir = f => { st.f.dia = f; pintar(); };
+  $('#dAnt').onclick = () => ir(sumaDias(dia, -1)); $('#dSig').onclick = () => ir(sumaDias(dia, 1));
+  $('#dSel').onchange = e => ir(e.target.value);
+  $('#btnCsv').onclick = () => descargarCSV('inventario_' + dia, [{ h: 'Tipo', csv: r => CC.esU(r) ? 'unidades' : 'gramos' }].concat(cols), prods);
+  $('#csvIng').onclick = () => descargarCSV('ingresos', colsIng, ingPer);
+}
 
 /* ---------- 1. Cumplimiento ---------- */
 const EST = {
@@ -442,6 +521,122 @@ function anularRepo(id) {
   w.el.querySelector('#anOk').onclick = async () => {
     try { await llamar('reposicion_anular', { id, motivo: w.el.querySelector('#anMot').value }); w.cerrar(); aviso('Reposición anulada ✔', 'ok'); cargar(); }
     catch (e) { aviso(e.message, 'bad'); }
+  };
+}
+
+/* ---------- Contraste con las ventas del CRM (0.12.0) ---------- */
+const EST_CRM = { REVISAR: ['warn', '!', 'Revisar'], SIN_PRODUCTO: ['bad', '?', 'Nombre no encontrado'], SIN_APERTURA: ['', '○', 'Sin apertura'],
+  SIN_CIERRE: ['', '○', 'Sin cierre'], SIN_REGISTROS: ['', '○', 'Sin registros'], OK: ['ok', '✔', 'Cuadra'] };
+const STK_CRM = { SIN_FOTO: 'sin foto del cierre', NO_EN_CRM: 'no en CRM' };
+const ORIG_STK = { CIERRE: 'foto al terminar el cierre', HORARIO: 'foto por horario (no hubo cierre a tiempo)', ACTUAL: 'stock actual (no había foto)' };
+const pesos = n => '$' + Math.round(Number(n)).toLocaleString('es-CL');
+const PER_CRM = { DIA: 'Día completo', AM: 'Turno AM', PM: 'Turno PM' };
+const ORD_CRM = ['REVISAR', 'SIN_PRODUCTO', 'SIN_APERTURA', 'SIN_CIERRE', 'SIN_REGISTROS', 'OK'];
+function vContraste(v) {
+  const D = st.D, crm = D.crm || {};
+  const sucs = D.sucursales.filter(s => s.activa !== false && String(s.activa).toUpperCase() !== 'FALSE');
+  const suc = st.f.suc || (sucs.length === 1 ? sucs[0].id : '');
+  const esU = c => c.unidad === 'u';
+  const okRec = c => !c.recipientes ? !st.f.rec && !st.f.med : String(c.recipientes).split(',').some(id => (!st.f.rec || id === st.f.rec) && okMed(id));
+  const per = st.opc.perCrm || 'DIA';
+  const todas = (D.contraste || []).filter(c => (c.periodo || 'DIA') === per && (!suc || c.sucursal_id === suc) && okRec(c));
+  const hayTurnos = (D.contraste || []).some(c => c.periodo === 'AM' || c.periodo === 'PM');
+  const rows = todas.filter(c => !st.opc.soloCrm || c.estado !== 'OK' || c.stock_estado === 'REVISAR')
+    .sort((a, b) => b.fecha.localeCompare(a.fecha) || ORD_CRM.indexOf(a.estado) - ORD_CRM.indexOf(b.estado) || String(a.producto || a.nombre_crm).localeCompare(String(b.producto || b.nombre_crm)));
+  const n = k => todas.filter(c => c.estado === k).length;
+  // Merma por ventas (solo productos que se comparan): faltante sobre lo vendido, por separado gramos y unidades
+  const merma = u => { const xs = todas.filter(c => c.estado === 'OK' || c.estado === 'REVISAR').filter(c => esU(c) === u);
+    const falta = xs.reduce((s, c) => s + Math.max(0, Number(c.diferencia) || 0), 0), vend = xs.reduce((s, c) => s + (Number(c.vendido_crm) || 0), 0);
+    return { falta, vend, pct: vend ? Math.round(1000 * falta / vend) / 10 : null }; };
+  const mg = merma(false), mu = merma(true);
+  const stk = todas.filter(c => c.stock_estado === 'REVISAR').length, stkNo = todas.some(c => c.stock_estado === 'SIN_FOTO');
+  const valor = todas.reduce((s, c) => s + Math.max(0, Number(c.valor_merma) || 0), 0);
+  const dif = c => c.diferencia === '' || c.diferencia === undefined ? '' : Number(c.diferencia);
+  const prods = D.recipientes.filter(r => r.activo && r.sucursal_id === suc).sort((a, b) => a.producto.localeCompare(b.producto));
+  const cols = [
+    { h: 'Fecha', v: c => `<span style="white-space:nowrap">${esc(c.fecha.slice(8, 10) + '-' + c.fecha.slice(5, 7))}</span>`, k: 'fecha' }, { h: 'Período', v: null, csv: c => PER_CRM[c.periodo || 'DIA'] }, { h: 'Sucursal', v: null, k: 'sucursal_id' },
+    { h: 'Producto', v: c => c.estado === 'SIN_PRODUCTO'
+      ? `<b>${esc(c.nombre_crm)}</b> <span class="mut">(así aparece en el CRM)</span><div class="row" style="gap:6px;margin-top:6px"><select data-unir="${esc(c.nombre_crm)}" style="min-width:180px"><option value="">¿Qué producto del inventario es?</option>${prods.map(r => `<option value="${esc(r.id)}" ${r.producto === c.sugerencia ? 'selected' : ''}>${esc(r.producto)}</option>`).join('')}</select><button class="sm sec" data-unirok="${esc(c.nombre_crm)}">Unir</button></div>`
+      : `<b>${esc(c.producto)}</b>${c.nombre_crm && c.nombre_crm !== c.producto ? ` <span class="mut">CRM: ${esc(c.nombre_crm)}</span>` : ''}`,
+      csv: c => c.producto || '' },
+    { h: 'Nombre en CRM', v: null, k: 'nombre_crm' }, { h: 'Unidad', v: null, k: 'unidad' },
+    { h: 'Inicio', num: 1, v: null, csv: c => c.inicio === '' ? '' : Number(c.inicio) },
+    { h: 'Reposición', num: 1, v: null, csv: c => c.reposicion === '' ? '' : Number(c.reposicion) },
+    { h: 'Fin', num: 1, v: null, csv: c => c.fin === '' ? '' : Number(c.fin) },
+    { h: 'Salió', num: 1, v: c => c.salida === '' ? '' : `<b title="${esc(`apertura ${cant(c.inicio, esU(c))} + reposición ${cant(c.reposicion || 0, esU(c))} − cierre ${cant(c.fin, esU(c))}`)}">${cant(c.salida, esU(c))}</b>`, csv: c => c.salida === '' ? '' : Number(c.salida) },
+    { h: 'Vendido CRM', num: 1, v: c => c.vendido_crm === '' ? '' : `<b>${c.unidad ? cant(c.vendido_crm, esU(c)) : g(c.vendido_crm)}</b>`, csv: c => c.vendido_crm === '' ? '' : Number(c.vendido_crm) },
+    { h: 'Retiros CRM', num: 1, v: c => Number(c.retiros_crm) ? cant(c.retiros_crm, esU(c)) : '', csv: c => c.retiros_crm === '' ? '' : Number(c.retiros_crm) },
+    { h: 'Diferencia', num: 1, v: c => dif(c) === '' ? '' : dif(c) === 0 ? '0' : c.estado === 'OK' ? `<span class="mut">${signo(dif(c))}${esU(c) ? ' u' : ' g'}</span>` : `<b>${signo(dif(c))}${esU(c) ? ' u' : ' g'}</b><br><span class="mut">${dif(c) > 0 ? 'falta sin venta' : 'sobra'}</span>`, csv: dif },
+    { h: 'Merma', num: 1, v: c => c.merma_pct === '' || c.merma_pct === undefined || !Number(c.diferencia) ? '' : `<span class="${c.estado === 'OK' ? 'mut' : ''}">${signo(Number(c.merma_pct))} %</span>`, csv: c => c.merma_pct === '' ? '' : Number(c.merma_pct) },
+    { h: 'Estado', v: c => { const [cl, ic, tx] = EST_CRM[c.estado] || ['', '', c.estado]; return tag(tx, cl, ic); }, k: 'estado' },
+    { h: 'Merma $', num: 1, v: c => c.valor_merma === '' || c.valor_merma === undefined || !Number(c.valor_merma) ? '' : `<span class="${c.estado === 'OK' ? 'mut' : ''}" title="precio promedio ${pesos(c.precio_prom)} por ${esU(c) ? 'unidad' : 'gramo'}">${Number(c.valor_merma) < 0 ? '−' : ''}${pesos(Math.abs(c.valor_merma))}</span>`, csv: c => c.valor_merma === '' ? '' : Number(c.valor_merma) },
+    { h: 'Stock CRM', num: 1, v: c => c.stock_crm === '' || c.stock_crm === undefined ? '' : `<span title="${esc((ORIG_STK[c.stock_origen] || '') + (c.stock_hora ? ' · ' + fecha(c.stock_hora) : '') + ' · llevado a la hora del pesaje con las ventas y movimientos del CRM entre medio')}">${cant(c.stock_crm, esU(c))}${c.stock_origen && c.stock_origen !== 'CIERRE' ? ' <span class="mut">*</span>' : ''}</span>`, csv: c => c.stock_crm === '' ? '' : Number(c.stock_crm) },
+    { h: 'Origen stock', v: null, csv: c => (ORIG_STK[c.stock_origen] || '') + (c.stock_hora ? ' ' + c.stock_hora : '') },
+    { h: 'Cierre − CRM', num: 1, v: c => { const d = c.dif_stock; if (d === '' || d === undefined) return STK_CRM[c.stock_estado] ? `<span class="mut">${STK_CRM[c.stock_estado]}</span>` : '';
+        return Number(d) === 0 ? tag('Igual', 'ok', '✔') : c.stock_estado === 'OK' ? `<span class="mut">${signo(Number(d))}${esU(c) ? ' u' : ' g'}</span>` : tag(`${signo(Number(d))}${esU(c) ? ' u' : ' g'}`, 'warn', '!'); },
+      csv: c => c.dif_stock === '' ? (STK_CRM[c.stock_estado] || '') : Number(c.dif_stock) },
+    { h: 'Horario', v: null, csv: c => c.inicio_hora ? c.inicio_hora + ' a ' + c.fin_hora : '' },
+    { h: 'Calculado', v: null, csv: c => c.calculado + ' ' + (c.calculado_por === 'AUTOMATICO' ? 'automático' : nomT(c.calculado_por)) }];
+  const fDef = st.f.hasta < D.hoy ? st.f.hasta : sumaDias(D.hoy, -1);
+  const selPer = `<div class="row" style="gap:4px" role="group" aria-label="Período">${Object.entries(PER_CRM).map(([k, t]) => `<button class="sm ${k === per ? '' : 'sec'}" data-per="${k}" ${k !== 'DIA' && !hayTurnos ? 'disabled title="Sin turnos AM y PM en este rango"' : ''}>${t}</button>`).join('')}</div>`;
+  v.innerHTML = barraSub(v, 'Inventario vs. ventas del CRM', selPer + chk('oCrm', 'Solo a revisar', st.opc.soloCrm), true) + `
+    <p class="mut" style="margin-top:0">Por producto, ${per === 'DIA' ? 'en el <b>día completo</b> (primera apertura → último cierre)' : `en el <b>${PER_CRM[per]}</b> (su apertura → su cierre)`}: lo que salió según el inventario (apertura + reposición − cierre) contra lo vendido en el CRM en el mismo horario. Por turno solo en los días con turnos AM y PM; los nombres no encontrados se ven en Día completo. <b>Merma</b> = lo que salió y no aparece vendido, como % de lo vendido. <b>Merma $</b> = merma × precio promedio vendido. <b>Stock CRM</b>: foto del stock de la sucursal en el CRM tomada a los pocos minutos de terminar cada cierre, llevada a la hora del pesaje con las ventas y movimientos del CRM entre medio (* = foto por horario o stock actual; pase el mouse para ver). Se calcula solo cada noche (día anterior) y cuando toque <b>Calcular</b>. Solo lectura del CRM; no se leen datos de socios.</p>
+    ${!crm.instalado ? '<p class="aviso warn">Falta instalar Contraste.gs en Apps Script (ver LEEME). Mientras tanto esta pestaña no puede leer el CRM.</p>'
+      : !crm.conectado ? '<p class="aviso warn">Contraste.gs está instalado, pero falta conectar el CRM: ejecute crmIniciarSesion() en Apps Script (ver LEEME).</p>' : ''}
+    ${suc ? `<div class="row" style="gap:8px;margin-bottom:12px;align-items:end"><label>Día<input type="date" id="crmF" value="${fDef}" max="${D.hoy}"></label>
+      <button id="crmCalc" ${crm.instalado ? '' : 'disabled'}>Calcular</button><button class="sec" id="crmNom" ${crm.instalado ? '' : 'disabled'}>Revisar nombres</button><span class="mut" id="crmMsg"></span></div>`
+      : '<p class="aviso warn">Elija una sucursal arriba para calcular o revisar nombres.</p>'}
+    <div class="kpis" style="margin-bottom:14px">
+      <div class="kpi"><span>Cuadran</span><b>${n('OK')}</b><small>${per === 'DIA' ? 'productos por día' : 'productos por turno'} (tolerancia ${g((D.config || {}).contraste_tol_g ?? 2, 0)} g)</small></div>
+      <div class="kpi"><span>A revisar</span><b>${n('REVISAR')}</b><small>salida ≠ vendido</small></div>
+      <div class="kpi"><span>Nombres no encontrados</span><b>${n('SIN_PRODUCTO')}</b><small>vendidos en el CRM, no están en el inventario</small></div>
+      <div class="kpi"><span>Merma por ventas</span><b>${cant(mg.falta, false)}</b><small>${valor ? pesos(valor) + ' · ' : ''}${mg.pct === null ? 'sin ventas pesadas' : g(mg.pct, 1) + ' % de ' + cant(mg.vend, false) + ' vendidos'}${mu.falta ? ` · ${cant(mu.falta, true)} en unidades${mu.pct === null ? ' (sin ventas)' : ` (${g(mu.pct, 1)} %)`}` : ''}</small></div>
+      <div class="kpi"><span>Stock CRM distinto</span><b>${stk}</b><small>cierre ≠ stock de la sucursal en el CRM${stkNo ? ' · algún cierre sin foto' : ''}</small></div>
+      <div class="kpi"><span>Sin datos completos</span><b>${n('SIN_APERTURA') + n('SIN_CIERRE') + n('SIN_REGISTROS')}</b><small>falta apertura o cierre</small></div>
+    </div>` + tabla(cols.filter(c => c.v), rows);
+  $('#oCrm').onchange = e => { st.opc.soloCrm = e.target.checked; pintar(); };
+  v.querySelectorAll('[data-per]').forEach(b => b.onclick = () => { st.opc.perCrm = b.dataset.per; pintar(); });
+  $('#btnCsv').onclick = () => descargarCSV('contraste_ventas', cols, rows);
+  v.querySelectorAll('[data-unirok]').forEach(b => b.onclick = async () => {
+    const nombre = b.dataset.unirok, sel = [...v.querySelectorAll('[data-unir]')].find(x => x.dataset.unir === nombre);
+    if (!sel.value) return aviso('Elija el producto del inventario', 'bad');
+    if (!(await CC.confirmar('¿Unir nombres?', `"${nombre}" del CRM = ${rec(sel.value).producto} del inventario. Después toque Calcular para actualizar el día.`, { si: 'Unir' }))) return;
+    try { await llamar('recipiente_editar', { id: sel.value, nombre_crm: nombre }); aviso('Guardado ✔ Ahora toque Calcular', 'ok', 5000); await cargar(); }
+    catch (e) { aviso(e.message, 'bad', 6000); }
+  });
+  if (!suc) return;
+  $('#crmCalc').onclick = async e => {
+    e.target.disabled = true; $('#crmMsg').textContent = 'Leyendo ventas del CRM…';
+    try {
+      const r = await llamar('contraste_calcular', { fecha: $('#crmF').value, sucursal_id: suc });
+      aviso(`Listo: ${r.filas} productos, ${r.revisar} a revisar en el día${r.turnos ? ` y ${r.revisar_turnos} en los turnos` : ''}.` + (r.stock === 'SIN_FOTO' ? ' Stock del CRM no comparado: ese día no tiene foto del cierre.' : r.stock === 'ACTUAL' ? ' Stock del CRM: se usó el stock actual (no había foto del cierre).' : ''), 'ok', 8000);
+      if ($('#crmF').value < st.f.desde || $('#crmF').value > st.f.hasta) { st.f.desde = st.f.hasta = $('#crmF').value; render(); }
+      await cargar();
+    } catch (err) { e.target.disabled = false; $('#crmMsg').textContent = ''; aviso(err.message, 'bad', 8000); }
+  };
+  $('#crmNom').onclick = () => revisarNombres(suc);
+}
+/** Productos del inventario sin el mismo nombre en el CRM: se escribe el nombre del CRM (queda en Recipientes, columna nombre_crm). */
+async function revisarNombres(suc) {
+  aviso('Leyendo productos del CRM…', 'info', 2000);
+  let r;
+  try { r = await llamar('crm_nombres', { sucursal_id: suc }); } catch (e) { return aviso(e.message, 'bad', 8000); }
+  const lista = `<datalist id="crmLista">${r.sin_inventario.map(x => `<option value="${esc(x)}">`).join('')}</datalist>`;
+  const w = CC.ventana('Revisar nombres con el CRM', `${lista}
+    <p style="margin:0">${r.sin_crm.length ? `<b>${r.sin_crm.length}</b> producto(s) del inventario no tienen el mismo nombre en el CRM (${r.total_crm} productos visibles). Escriba o elija cómo se llama en el CRM. Si no se vende en el CRM, déjelo vacío.` : '✔ Todos los productos del inventario tienen el mismo nombre en el CRM.'}</p>
+    <div style="display:grid;gap:8px;max-height:50vh;overflow:auto">${r.sin_crm.map(x => `<label style="display:grid;gap:4px"><span><b>${esc(x.producto)}</b> <span class="mut">${esc(x.id)}${!x.nombre_crm && x.sugerencia ? ' · nombre sugerido, revíselo' : ''}</span></span>
+      <input data-nid="${esc(x.id)}" list="crmLista" value="${esc(x.nombre_crm || x.sugerencia)}" placeholder="Nombre en el CRM" data-antes="${esc(x.nombre_crm)}"></label>`).join('')}</div>
+    ${r.sin_inventario.length ? `<details><summary class="mut">${r.sin_inventario.length} producto(s) del CRM que no están en el inventario de esta sucursal</summary><p class="mut">${r.sin_inventario.map(esc).join(' · ')}</p></details>` : ''}
+    ${r.sin_crm.length ? '<button id="nomOk">Guardar nombres</button>' : ''}`);
+  const ok = w.el.querySelector('#nomOk');
+  if (ok) ok.onclick = async () => {
+    const cambios = [...w.el.querySelectorAll('[data-nid]')].filter(i => i.value.trim() !== i.dataset.antes);
+    if (!cambios.length) return w.cerrar();
+    ok.disabled = true;
+    try {
+      for (const i of cambios) await llamar('recipiente_editar', { id: i.dataset.nid, nombre_crm: i.value.trim() });
+      w.cerrar(); aviso(`${cambios.length} nombre(s) guardados ✔ Toque Calcular para actualizar`, 'ok', 5000); await cargar();
+    } catch (e) { ok.disabled = false; aviso(e.message, 'bad', 6000); }
   };
 }
 
