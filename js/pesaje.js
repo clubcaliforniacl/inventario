@@ -244,7 +244,7 @@ function base(r) {
 function txtAnterior(b, u) {
   const c = n => cant(n, u);
   return `Anterior (${nombreProc(b.tipo, b.turno)}, ${fecha(b.fecha)}): <b>${c(b.prev)}</b>` +
-    (b.repo ? ` + reposición <b>${c(b.repo)}</b> = esperado <b>${c(b.neto)}</b>` : '') + ` · diferencia <b id="cD">—</b>`;
+    (b.repo ? ` ${b.repo > 0 ? '+ reposición' : '− salida'} <b>${c(Math.abs(b.repo))}</b> = esperado <b>${c(b.neto)}</b>` : '') + ` · diferencia <b id="cD">—</b>`;
 }
 const TXT_ALERTA = {
   NEGATIVO: 'Peso negativo: se presionó TARA en la balanza. Retire todo, apague y encienda la balanza.',
@@ -435,7 +435,7 @@ async function sinMovimiento(r) {
   const corr = await motivoCorreccion(r); if (corr === false) return;
   registrar(r, sinMovDatos(r, b), corr);
 }
-const sinMovDatos = (r, b) => ({ bruto_g: esU(r) ? b.neto : Math.round((b.neto + Number(r.tara_g)) * 100) / 100, metodo: 'SIN_MOVIMIENTO', observacion: 'Sin movimiento: repite ' + nombreProc(b.tipo, b.turno) + (b.repo ? ' + reposición' : '') });
+const sinMovDatos = (r, b) => ({ bruto_g: esU(r) ? b.neto : Math.round((b.neto + Number(r.tara_g)) * 100) / 100, metodo: 'SIN_MOVIMIENTO', observacion: 'Sin movimiento: repite ' + nombreProc(b.tipo, b.turno) + (b.repo ? (b.repo > 0 ? ' + reposición' : ' − salida') : '') });
 
 /** Marca varios pendientes de una vez como sin movimiento (desde la ventana Terminar). */
 function sinMovimientoVarios(lista) {

@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.14.0';
+var VERSION = '0.15.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -31,7 +31,8 @@ var ESQUEMA = {
   Auditoria: ['fecha', 'usuario', 'accion', 'detalle'],
   // 0.11.0: entradas de stock (reposición) registradas por administración. Solo se agregan filas; anular = fila nueva con anula_id.
   Movimientos: ['id', 'fecha_hora', 'sucursal_id', 'recipiente_id', 'tipo', 'cantidad', 'unidad', 'trabajadora_id', 'observacion', 'anula_id', 'motivo_anulacion',
-    'metodo', 'peso_antes_g', 'peso_despues_g'],  // 0.11.1: reposición pesada con la balanza (cantidad = después − antes)
+    'metodo', 'peso_antes_g', 'peso_despues_g',  // 0.11.1: reposición pesada con la balanza (cantidad = después − antes)
+    'crm_id'],     // 0.15.0: movimiento del CRM aprobado (REPOSICION, SALIDA) o descartado (CRM_IGNORADO)
   // 0.12.0: contraste diario inventario vs. ventas del CRM. Solo se agregan filas; recalcular = filas nuevas con otro calculo_id.
   // periodo: DIA (primera apertura → último cierre) o el turno (AM, PM) cuando el día tiene dos turnos.
   Contraste: ['calculo_id', 'calculado', 'fecha', 'periodo', 'sucursal_id', 'nombre_crm', 'recipientes', 'producto', 'unidad', 'inicio', 'inicio_hora', 'reposicion', 'fin', 'fin_hora',
@@ -74,6 +75,11 @@ var INICIO_OFICIAL = '2026-12-20';
 
 /** 0.14.0: únicos usuarios (id en Trabajadoras) que ven "Vendido en este turno". No basta el rol ADMIN. */
 var VENTAS_TURNO_USUARIOS = ['TD602D5'];
+/** 0.15.0: únicos usuarios que aprueban las entradas y salidas de stock del CRM. */
+var APRUEBAN_CRM_USUARIOS = ['TD602D5'];
+/** Aprobación automática antes de los cierres (decisión de administración). Día de turno único: cierra a las 17:00. */
+var HORAS_AUTO_CRM = { NORMAL: ['15:00', '20:40'], UNICO: ['15:00', '16:40'] };
+var DIAS_MOV_CRM = 14;   // cuántos días hacia atrás se buscan movimientos por aprobar
 
 /** Último pesaje sin los datos del piloto (desde el inicio oficial en adelante). No modifica la hoja. */
 function sinPiloto_(x) {
@@ -221,6 +227,8 @@ var ACCIONES = {
   // 0.12.0: contraste con el CRM. SIN_BLOQUEO: consultan el CRM fuera del bloqueo para no detener a las vendedoras.
   contraste_calcular: ['ADMIN', accContrasteCalcular_, 'SIN_BLOQUEO'],
   crm_nombres: ['ADMIN', accCrmNombres_, 'SIN_BLOQUEO'],
+  crm_movimientos: ['ADMIN', accCrmMovimientos_, 'SIN_BLOQUEO'],   // 0.15.0: exigen estar en APRUEBAN_CRM_USUARIOS
+  crm_mov_resolver: ['ADMIN', accCrmMovResolver_, 'SIN_BLOQUEO'],
   ventas_turno: ['ADMIN', accVentasTurno_, 'SIN_BLOQUEO'],   // 0.14.0: además exige estar en VENTAS_TURNO_USUARIOS
   procedimiento_comparar: ['USUARIO', accProcComparar_, 'SIN_BLOQUEO']   // 0.13.0: aviso a la vendedora antes de terminar el cierre
 };
@@ -649,11 +657,139 @@ function accProcEntregar_(d, u) {
 
 /* ====================== Reposición de stock (0.11.0) ====================== */
 
+/* ---------- Entradas y salidas del CRM (0.15.0) ----------
+ * Se digitan una sola vez, en el CRM. Aquí se leen (solo lectura) y quedan en el inventario cuando se aprueban:
+ *   ingreso → REPOSICION (+) · retiro → SALIDA (−) · "no corresponde" → CRM_IGNORADO (ej. corrección del stock, no movió producto).
+ * crm_id evita que el mismo movimiento entre dos veces. Anular una fila lo devuelve a pendientes. */
+
+/** Movimientos del CRM ya resueltos y no anulados: crm_id → fila. */
+function movCrmResueltos_(suc) {
+  var filas = tabla_('Movimientos'), anuladas = {}, res = {};
+  filas.forEach(function (m) { if (m.anula_id) anuladas[m.anula_id] = true; });
+  filas.forEach(function (m) { if (m.sucursal_id === suc && m.crm_id && !m.anula_id && !anuladas[m.id]) res[String(m.crm_id)] = m; });
+  return res;
+}
+/** crmLeer_ sin los retiros marcados "no corresponde" (no sacaron producto). El stock se sigue calculando con todos los movimientos. */
+function leerCrm_(suc, desde, hasta, opc) {
+  var crm = crmLeer_(suc, desde, hasta, opc), res = movCrmResueltos_(suc);
+  crm.retiros = (crm.retiros || []).filter(function (m) { var x = m.id && res[String(m.id)]; return !x || x.tipo !== 'CRM_IGNORADO'; });
+  return crm;
+}
+function exigirAprobador_(u) { if (APRUEBAN_CRM_USUARIOS.indexOf(u.id) < 0) throw error_('Su usuario no aprueba movimientos del CRM', 'PERMISO'); }
+/** Movimientos del CRM desde el inicio oficial que aún no se aprueban ni descartan. */
+function movCrmPendientes_(suc) {
+  var res = movCrmResueltos_(suc);
+  return crmMovimientos_(suc, new Date(Date.now() - DIAS_MOV_CRM * 864e5)).filter(function (m) {
+    return (m.tipo === 'ingreso' || m.tipo === 'retiro') && m.cantidad > 0 && !res[m.id] && fechaOp_(new Date(m.fecha)) >= INICIO_OFICIAL;
+  });
+}
+function accCrmMovimientos_(d, u) {
+  exigirAprobador_(u); exigirSucursal_(u, d.sucursal_id);
+  if (!crmListo_() || typeof crmMovimientos_ !== 'function') return { disponible: false };
+  return { disponible: true, inicio: INICIO_OFICIAL, pendientes: movCrmRevisados_(d.sucursal_id) };
+}
+/**
+ * Pendientes con su producto del inventario y sus dudas:
+ *  - duplicado: ya hay una reposición igual escrita a mano.
+ *  - correccion: coincide con la diferencia de stock del último inventario anterior (se ajustó el número, no se movió producto).
+ *  - claro: un solo producto posible, misma unidad y sin dudas. Solo estos se aprueban solos.
+ */
+function movCrmRevisados_(suc) {
+  var d = { sucursal_id: suc }, comps = tablaUltimas_('ComparacionCRM', 3000).filter(function (c) { return c.sucursal_id === suc && c.dif_stock !== '' && Number(c.dif_stock) !== 0; });
+  var recs = tabla_('Recipientes').filter(function (r) { return r.sucursal_id === d.sucursal_id && verdad_(r.activo); });
+  var manuales = reposiciones_(d.sucursal_id).filter(function (m) { return m.tipo === 'REPOSICION' && !m.crm_id; });
+  return movCrmPendientes_(d.sucursal_id).map(function (m) {
+    var k = normNombre_(m.producto), rs = recs.filter(function (r) { return claveCrm_(r) === k; }), ids = rs.map(function (r) { return r.id; });
+    var dup = m.tipo === 'ingreso' && manuales.filter(function (x) { return ids.indexOf(x.recipiente_id) >= 0 && Number(x.cantidad) === m.cantidad && Math.abs(new Date(x.fecha_hora) - new Date(m.fecha)) < 2 * 864e5; })[0];
+    var un = /^u/i.test(m.unidad), con = m.tipo === 'ingreso' ? m.cantidad : -m.cantidad, t = new Date(m.fecha);
+    var prev = comps.filter(function (c) { return normNombre_(c.nombre_crm) === k && new Date(c.hora) < t && t - new Date(c.hora) < 3 * 864e5; })
+      .sort(function (x, y) { return new Date(x.hora) - new Date(y.hora); }).pop();
+    var corr = !!prev && Math.abs(Number(prev.dif_stock) - con) <= (un ? 0 : 1);
+    return { id: m.id, fecha: iso_(t), tipo: m.tipo, producto: m.producto, cantidad: m.cantidad, unidad: un ? 'u' : 'g', nota: m.nota, recipientes: ids,
+      duplicado: dup ? iso_(new Date(dup.fecha_hora)) : '', correccion: corr, claro: rs.length === 1 && esUnidades_(rs[0]) === un && !dup && !corr };
+  });
+}
+/**
+ * Lo llama fotoStockCRM (cada 5 min): en cada hora de HORAS_AUTO_CRM aprueba lo claro que siga pendiente y se haya
+ * registrado hasta esa hora. Lo posterior a la última (ej. correcciones del stock tras el cierre) espera a las 15:00 del día siguiente. Lo dudoso, y lo que alguien ya anuló, queda para que lo decida el aprobador. Si el CRM falla, reintenta.
+ */
+function aprobarAutomatico_(ahora) {
+  if (!crmListo_() || typeof crmMovimientos_ !== 'function') return;
+  var hoy = fechaOp_(ahora), hhmm = iso_(ahora).slice(11, 16), props = PropertiesService.getScriptProperties();
+  if (hoy < INICIO_OFICIAL || hhmm < HORAS_AUTO_CRM.NORMAL[0]) return;
+  if (props.getProperty('ESQUEMA_VER') !== VERSION) migrarEsquema_();
+  var vistos = {};
+  tabla_('Movimientos').forEach(function (m) { if (m.crm_id) vistos[String(m.crm_id)] = true; });
+  tabla_('Sucursales').filter(function (s) { return verdad_(s.activa); }).forEach(function (s) {
+    var marca = 'MOV_CRM_AUTO_' + s.id, hora = horasAutoCrm_(s.id, hoy).filter(function (h) { return h <= hhmm; }).pop();
+    if (!hora || props.getProperty(marca) === hoy + ' ' + hora) return;
+    try {
+      var items = movCrmRevisados_(s.id).filter(function (m) { return m.claro && !vistos[m.id] && m.fecha <= hoy + 'T' + hora + ':00'; })
+        .map(function (m) { return { crm_id: m.id, accion: 'APROBAR', recipiente_id: m.recipientes[0] }; });
+      if (items.length) { var r = resolverMovCrm_(s.id, items, 'AUTOMATICO'); Logger.log('Movimientos del CRM aprobados solos en ' + s.id + ': ' + r.registrados); }
+      props.setProperty(marca, hoy + ' ' + hora);
+    } catch (e) { Logger.log('Aprobación automática ' + s.id + ': ' + e.message); }
+  });
+}
+/** Horas de aprobación automática del día: antes de cada cierre. */
+function horasAutoCrm_(suc, fecha) {
+  var ult = secuenciaDia_(suc, fecha).pop();
+  return ult && ult[1] === 'UNICO' ? HORAS_AUTO_CRM.UNICO : HORAS_AUTO_CRM.NORMAL;
+}
+/** Aprueba o descarta. Cantidad y tipo se vuelven a leer del CRM: no se confía en lo que manda la página. */
+function accCrmMovResolver_(d, u) {
+  exigirAprobador_(u); exigirSucursal_(u, d.sucursal_id);
+  return resolverMovCrm_(d.sucursal_id, d.items || [], u.id);
+}
+function resolverMovCrm_(suc, items, quien) {
+  var d = { sucursal_id: suc }, u = { id: quien };
+  if (!items.length) throw error_('No hay movimientos elegidos');
+  if (!crmListo_()) throw error_('El CRM no está conectado');
+  var crm = {}; crmMovimientos_(d.sucursal_id, new Date(Date.now() - DIAS_MOV_CRM * 864e5)).forEach(function (m) { crm[m.id] = m; });
+  var recs = {}; tabla_('Recipientes').forEach(function (r) { recs[r.id] = r; });
+  var errores = [], ahora = new Date(), dias = {}, filas = [];
+  items.forEach(function (it) {
+    var m = crm[String(it.crm_id)];
+    if (!m || (m.tipo !== 'ingreso' && m.tipo !== 'retiro')) return errores.push('Un movimiento ya no está en el CRM: actualice la lista');
+    var f = { id: Utilities.getUuid(), sucursal_id: d.sucursal_id, trabajadora_id: u.id, metodo: 'CRM', crm_id: m.id };
+    if (it.accion === 'IGNORAR') {
+      if (!String(it.motivo || '').trim()) return errores.push(m.producto + ': indique el motivo');
+      return filas.push(Object.assign(f, { fecha_hora: new Date(m.fecha), recipiente_id: '', tipo: 'CRM_IGNORADO', cantidad: 0, unidad: /^u/i.test(m.unidad) ? 'u' : 'g',
+        observacion: m.producto + ' ' + (m.tipo === 'ingreso' ? '+' : '−') + m.cantidad + ' · ' + String(it.motivo).trim() }));
+    }
+    var r = recs[it.recipiente_id];
+    if (!r || r.sucursal_id !== d.sucursal_id || !verdad_(r.activo)) return errores.push(m.producto + ': elija el producto del inventario');
+    var un = esUnidades_(r);
+    if (un !== /^u/i.test(m.unidad)) return errores.push(m.producto + ': en el CRM está en ' + (un ? 'gramos' : 'unidades') + ' y en el inventario en ' + (un ? 'unidades' : 'gramos'));
+    if (!(m.cantidad > 0) || (un && Math.round(m.cantidad) !== m.cantidad)) return errores.push(m.producto + ': cantidad inválida (' + m.cantidad + ')');
+    var t = it.fecha_hora ? new Date(it.fecha_hora) : new Date(m.fecha);
+    if (isNaN(t.getTime()) || t > ahora || Math.abs(t - new Date(m.fecha)) > 3 * 864e5) return errores.push(m.producto + ': hora inválida');
+    var c = Math.round(m.cantidad * 100) / 100;
+    filas.push(Object.assign(f, { fecha_hora: t, recipiente_id: r.id, tipo: m.tipo === 'ingreso' ? 'REPOSICION' : 'SALIDA', cantidad: m.tipo === 'ingreso' ? c : -c, unidad: un ? 'u' : 'g', observacion: m.nota }));
+  });
+  if (errores.length) throw error_(errores.join(' · '));
+  var lock = LockService.getScriptLock(), n = 0;
+  lock.waitLock(15000);
+  try {
+    var res = movCrmResueltos_(d.sucursal_id);   // dentro del bloqueo: dos toques seguidos no lo registran dos veces
+    filas = filas.filter(function (f) { if (res[f.crm_id]) return false; res[f.crm_id] = f; return true; });
+    if (filas.length) filas.forEach(function (f) { agregar_('Movimientos', f); });
+    filas.forEach(function (f) { n++; dias[fechaOp_(new Date(f.fecha_hora))] = true; });
+    if (n) auditar_(u.id, 'MOV_CRM', d.sucursal_id + ' · ' + filas.map(function (f) { return f.tipo + ' ' + (f.recipiente_id || f.observacion) + ' ' + f.cantidad; }).join(', ').slice(0, 400));
+  } finally { lock.releaseLock(); }
+  // Ventas CRM de días anteriores ya estaba calculado: se rehace con lo aprobado
+  var hoy = fechaOp_(ahora), rehechos = [];
+  Object.keys(dias).filter(function (f) { return f < hoy; }).sort().slice(-3).forEach(function (f) {
+    try { contrasteEjecutar_(f, d.sucursal_id, u.id); rehechos.push(f); } catch (e) { Logger.log('Recalcular ' + f + ': ' + e.message); }
+  });
+  return { registrados: n, recalculados: rehechos };
+}
+
 /** Reposiciones vigentes (no anuladas) de una sucursal, de las últimas filas de Movimientos. */
 function reposiciones_(suc) {
   var filas = tablaUltimas_('Movimientos', 3000);
   var anuladas = {}; filas.forEach(function (m) { if (m.anula_id) anuladas[m.anula_id] = true; });
-  return filas.filter(function (m) { return m.sucursal_id === suc && m.tipo === 'REPOSICION' && !m.anula_id && !anuladas[m.id]; });
+  return filas.filter(function (m) { return m.sucursal_id === suc && (m.tipo === 'REPOSICION' || m.tipo === 'SALIDA') && !m.anula_id && !anuladas[m.id]; });
 }
 
 /**
@@ -746,7 +882,7 @@ function accProcTraspasar_(d, u) {
   var min = (new Date() - new Date(cierre.fin)) / 60000;
   if (min > Number(cfg.traspaso_max_min)) throw error_('El cierre terminó hace ' + Math.round(min) + ' min (máximo ' + cfg.traspaso_max_min + '): haga la apertura pesando.');
   var repDesp = reposiciones_(d.sucursal_id).filter(function (m) { return new Date(m.fecha_hora) > new Date(cierre.fin); });
-  if (repDesp.length) throw error_('Hubo reposición de stock después del cierre: haga la apertura pesando y contando.');
+  if (repDesp.length) throw error_('Hubo entradas o salidas de stock después del cierre: haga la apertura pesando y contando.');
   var co;  // la persona que entrega firma con su PIN (error con otro código para no cerrar la sesión abierta)
   try { co = verificarUsuario_(d.co_trabajadora_id, d.co_pin); }
   catch (e) { throw error_((e.codigo === 'BLOQUEO' ? e.message : 'PIN incorrecto de la segunda persona'), 'PIN_CO'); }
@@ -791,7 +927,7 @@ function rangoFechas_(d) {
 function enRango_(v, r) { var f = v instanceof Date ? fechaOp_(v) : String(v).slice(0, 10); return f >= r.desde && f <= r.hasta; }
 
 /** Todo lo que el panel necesita para un rango; los filtros finos y los cálculos se hacen en el navegador. */
-function accPanelDatos_(d) {
+function accPanelDatos_(d, u) {
   var r0 = rangoFechas_(d), r = r0;
   // El piloto no se mezcla: si el rango cruza el inicio oficial, se muestra desde el inicio. Un rango solo del piloto se ve aparte.
   var piloto = { inicio: INICIO_OFICIAL, recortado: r0.desde < INICIO_OFICIAL && r0.hasta >= INICIO_OFICIAL, es: r0.hasta < INICIO_OFICIAL };
@@ -810,6 +946,7 @@ function accPanelDatos_(d) {
     sucs.forEach(function (s) { secuenciaDia_(s.id, f).forEach(function (x) { esperado.push({ fecha: f, sucursal_id: s.id, tipo: x[0], turno: x[1] }); }); });
   }
   return {
+    aprueba_crm: !!u && APRUEBAN_CRM_USUARIOS.indexOf(u.id) >= 0 && crmListo_(),   // 0.15.0
     piloto: piloto, rango: r, hoy: fechaOp_(new Date()), config: config_(), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,
     recipientes: tabla_('Recipientes').map(limpiar_),
     contraste: contrasteVigente_(tabla_('Contraste').filter(function (c) { return enRango_(c.fecha, r) && (!suc || c.sucursal_id === suc); })),
@@ -895,7 +1032,7 @@ function datosDia_(fecha, suc) {
   var procs = {};
   tabla_('Procedimientos').forEach(function (p) { if (p.sucursal_id === suc && fechaTxt_(p.fecha_operacional) === fecha) procs[p.id] = p; });
   return { procs: procs, pesajes: tabla_('Pesajes').filter(function (x) { return procs[x.procedimiento_id]; }),
-    recs: tabla_('Recipientes').filter(function (r) { return r.sucursal_id === suc; }), repos: reposiciones_(suc) };
+    recs: tabla_('Recipientes').filter(function (r) { return r.sucursal_id === suc; }), repos: reposiciones_(suc).filter(function (m) { return m.tipo === 'REPOSICION'; }) };   // las salidas se descuentan desde los retiros del CRM
 }
 
 /** turno: null = todo el día; 'AM' / 'PM' = solo la apertura y el cierre de ese turno. */
@@ -1091,7 +1228,7 @@ function contrasteEjecutar_(fecha, suc, quien) {
   // Sin fotos (ej. antes de instalar el activador): se usa el stock actual, solo si el último cierre fue hace menos de 36 h
   var actual = !fotos.length && ahora0.getTime() - inv.hasta.getTime() <= 36 * 36e5;
   var hastaDatos = actual ? ahora0 : new Date(Math.max(inv.hasta, inv.lim || 0, ultFoto || 0));
-  var crm = crmLeer_(suc, inv.desde, inv.hasta, { hastaDatos: hastaDatos, stockActual: actual });
+  var crm = leerCrm_(suc, inv.desde, inv.hasta, { hastaDatos: hastaDatos, stockActual: actual });
   var aClaves = function (st) { var o = {}; Object.keys(st).forEach(function (n) { var k = normNombre_(n); o[k] = (o[k] || 0) + Number(st[n]); }); return o; };
   var fotoActual = actual && crm.stock ? { stock: aClaves(crm.stock), t: crm.stock_hora ? new Date(crm.stock_hora) : ahora0, origen: 'ACTUAL' } : null;
   crm.sinFoto = 'SIN_FOTO';
@@ -1167,7 +1304,7 @@ function accVentasTurno_(d, u) {
     var k = claveCrm_(it.rec); (grupos[k] = grupos[k] || []).push(it);
     if (it.ini && it.ini.h < desde) desde = it.ini.h;
   });
-  var crm = crmLeer_(d.sucursal_id, desde, hasta, { hastaDatos: hasta });
+  var crm = leerCrm_(d.sucursal_id, desde, hasta, { hastaDatos: hasta });
   var claves = {};
   crm.ventas.forEach(function (x) { var k = normNombre_(x.producto); if (k && !claves[k]) claves[k] = x.producto; });
   var suma = function (xs, k, a, b) { return xs.reduce(function (s, x) { var f = new Date(x.fecha); return normNombre_(x.producto) === k && f > a && f <= b ? s + Number(x.cantidad) : s; }, 0); };
@@ -1224,7 +1361,7 @@ function compararProc_(proc) {
   if (!desde) return [];
   var turno = proc.tipo === 'CIERRE' ? inventarioDia_(datos, proc.turno) : null;
   if (turno && turno.desde && turno.desde < desde) desde = turno.desde;
-  var ahora = new Date(), crm = crmLeer_(suc, desde, hasta, { hastaDatos: ahora, stockActual: true });
+  var ahora = new Date(), crm = leerCrm_(suc, desde, hasta, { hastaDatos: ahora, stockActual: true });
   var stock = {}; Object.keys(crm.stock || {}).forEach(function (n) { var k = normNombre_(n); stock[k] = (stock[k] || 0) + Number(crm.stock[n]); });
   var suma = function (xs, k, a) { return xs.reduce(function (s, x) { return normNombre_(x.producto) === k && new Date(x.fecha) > a ? s + Number(x.cantidad) : s; }, 0); };
   var tipoMov = function (t) { return (crm.movimientos || []).filter(function (m) { return String(m.tipo || '').toLowerCase() === t; }); };

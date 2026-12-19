@@ -19,7 +19,7 @@ const st = { user: null, tab: 'inv', D: null, f: { desde: sumaDias(hoyLocal(), -
 /* ---------- utilidades ---------- */
 /** Otras personas que registraron en un procedimiento compartido (además de quien lo inició). */
 const otros = p => String(p.participantes || '').split(',').filter(i => i && i !== p.trabajadora_id);
-const nomT = id => (st.D.trabajadoras.find(t => t.id === id) || {}).nombre || id || '—';
+const nomT = id => id === 'AUTOMATICO' ? 'Automático' : (st.D.trabajadoras.find(t => t.id === id) || {}).nombre || id || '—';
 const rec = id => st.D.recipientes.find(r => r.id === id) || { producto: '?' };
 const nomS = id => (st.D.sucursales.find(s => s.id === id) || {}).nombre || id;
 const tag = (txt, cls, ic) => `<span class="st ${cls || ''}">${ic ? `<i>${ic}</i>` : ''}${esc(txt)}</span>`;
@@ -85,7 +85,7 @@ async function cargar() {
     if (pi.recortado) { st.f.desde = pi.inicio; $('#fDes').value = pi.inicio; }
     $('#avisoPiloto').innerHTML = pi.es ? `<p class="aviso warn" style="margin:0"><b>Prueba piloto.</b> Estos datos son anteriores al inicio oficial (${dia(pi.inicio)}) y no se suman a las estadísticas.</p>`
       : pi.recortado ? `<p class="aviso" style="margin:0">Se muestra desde el inicio oficial (${dia(pi.inicio)}). Para ver la prueba piloto, elija fechas anteriores a ese día.</p>` : '';
-    pintarFiltros(); pintar();
+    pintarFiltros(); pintar(); leerMovCrm();
   } catch (e) {
     if (e.codigo === 'SESION' || e.codigo === 'PIN') { aviso('La sesión expiró', 'warn'); setTimeout(() => location.reload(), 1000); return; }
     $('#vista').innerHTML = `<p class="aviso bad"></p>`; $('#vista p').textContent = e.message;
@@ -345,7 +345,7 @@ function vDiferencias(v, x) {
   const filas = [], salida = {};
   vig.forEach((p, i) => {
     const a = i > 0 && vig[i - 1].recipiente_id === p.recipiente_id ? vig[i - 1] : null;
-    const repo = a ? repoEntre(p.recipiente_id, a.fecha_hora, p.fecha_hora) : 0;
+    const repo = a ? repoEntre(p.recipiente_id, a.fecha_hora, p.fecha_hora, true) : 0;
     // diferencia descontando lo repuesto entre ambos registros (negativo = salió producto)
     const dif = a ? Math.round((Number(p.neto_g) - Number(a.neto_g) - repo) * 100) / 100 : null;
     let tipo = '';
@@ -376,7 +376,7 @@ function vDiferencias(v, x) {
       { h: 'Fecha', v: r => fecha(r.p.fecha_hora) }, { h: 'Recipiente', v: r => `<b>${esc(rec(r.p.recipiente_id).producto)}</b> <span class="mut">${esc(r.p.recipiente_id)}</span>` },
       { h: 'Procedimiento', v: r => esc(proc(r.p.tipo, r.p.turno)) }, { h: 'Contenido', num: 1, v: r => `<b>${cant(r.p.neto_g, uP(r.p))}</b>` },
       { h: 'Anterior', v: r => r.a ? `${cant(r.a.neto_g, uP(r.p))} · ${esc(proc(r.a.tipo, r.a.turno))} ${fecha(r.a.fecha_hora).slice(0, 5)}` : '—' },
-      { h: 'Reposición', num: 1, v: r => r.repo ? `+${cant(r.repo, uP(r.p))}` : '' },
+      { h: 'Entradas y salidas', num: 1, v: r => r.repo ? `${r.repo > 0 ? '+' : ''}${cant(r.repo, uP(r.p))}` : '' },
       { h: 'Diferencia', num: 1, v: r => r.dif === null ? '—' : `<b class="${r.dif < 0 ? 'neg' : r.dif > 0 ? 'pos' : ''}">${uP(r.p) ? (r.dif > 0 ? '+' : '') + r.dif + ' u' : signo(r.dif)}</b>` },
       { h: 'Lectura', v: interp }, { h: 'Responsable', v: r => esc(nomT(r.p.trabajadora_id)) }], rows)}`;
   $('#oRel').onchange = e => { st.opc.soloRelevantes = e.target.checked; pintar(); };
@@ -390,13 +390,14 @@ function vDiferencias(v, x) {
 
 /* ---------- Reposiciones (entradas de stock) ---------- */
 /** Reposiciones vigentes: no anuladas. */
-function reposVigentes() {
+function reposVigentes(conSalidas) {
   const M = st.D.movimientos || [], anul = new Set(M.filter(m => m.anula_id).map(m => m.anula_id));
-  return M.filter(m => m.tipo === 'REPOSICION' && !anul.has(m.id));
+  return M.filter(m => (m.tipo === 'REPOSICION' || (conSalidas && m.tipo === 'SALIDA')) && !anul.has(m.id));
 }
-function repoEntre(recId, desde, hasta) {
+/** conSalidas: incluye las salidas aprobadas del CRM (negativas). En Inventarios no, porque ahí la salida es justamente lo que se mide. */
+function repoEntre(recId, desde, hasta, conSalidas) {
   const a = new Date(desde).getTime(), b = new Date(hasta).getTime();
-  return reposVigentes().filter(m => m.recipiente_id === recId && new Date(m.fecha_hora).getTime() > a && new Date(m.fecha_hora).getTime() <= b)
+  return reposVigentes(conSalidas).filter(m => m.recipiente_id === recId && new Date(m.fecha_hora).getTime() > a && new Date(m.fecha_hora).getTime() <= b)
     .reduce((s, m) => s + Number(m.cantidad), 0);
 }
 function vReposiciones(v) {
@@ -408,27 +409,28 @@ function vReposiciones(v) {
     .sort((a, b) => (CC.esU(a) - CC.esU(b)) || a.producto.localeCompare(b.producto));
   const opciones = '<option value="">Elija producto…</option>' + [[false, 'Se pesan (gramos)'], [true, 'Por unidades']].map(([u, t]) =>
     `<optgroup label="${t}">${prods.filter(r => CC.esU(r) === u).map(r => `<option value="${esc(r.id)}">${esc(r.producto)}</option>`).join('')}</optgroup>`).join('');
-  const rows = M.filter(m => m.tipo === 'REPOSICION' && (!st.f.rec || m.recipiente_id === st.f.rec) && (!st.f.trab || m.trabajadora_id === st.f.trab) && okMed(m.recipiente_id))
+  const rows = M.filter(m => ['REPOSICION', 'SALIDA', 'CRM_IGNORADO'].includes(m.tipo) && (!st.f.rec || m.recipiente_id === st.f.rec) && (!st.f.trab || m.trabajadora_id === st.f.trab) && okMed(m.recipiente_id))
     .sort((a, b) => String(b.fecha_hora).localeCompare(String(a.fecha_hora)));
   const cols = [
     { h: 'Fecha y hora', v: m => fecha(m.fecha_hora), k: 'fecha_hora' }, { h: 'Sucursal', v: m => esc(m.sucursal_id), k: 'sucursal_id' },
-    { h: 'Producto', v: m => `<b>${esc(rec(m.recipiente_id).producto)}</b> <span class="mut">${esc(m.recipiente_id)}</span>`, csv: m => rec(m.recipiente_id).producto },
-    { h: 'Cantidad', num: 1, v: m => `<b>+${cant(m.cantidad, m.unidad === 'u')}</b>`, csv: m => Number(m.cantidad) }, { h: 'Unidad', v: null, k: 'unidad' },
-    { h: 'Método', v: m => MODOS_REPO[m.metodo] ? `${esc(MODOS_REPO[m.metodo])} <span class="mut">(${g(m.peso_despues_g)} − ${g(m.peso_antes_g)})</span>` : 'Escrito', csv: m => MODOS_REPO[m.metodo] || 'Escrito' },
+    { h: 'Producto', v: m => m.tipo === 'CRM_IGNORADO' ? '<span class="mut">No corresponde</span>' : `<b>${esc(rec(m.recipiente_id).producto)}</b> <span class="mut">${esc(m.recipiente_id)}</span>`, csv: m => m.tipo === 'CRM_IGNORADO' ? 'NO CORRESPONDE' : rec(m.recipiente_id).producto },
+    { h: 'Cantidad', num: 1, v: m => m.tipo === 'CRM_IGNORADO' ? '' : `<b>${Number(m.cantidad) > 0 ? '+' : ''}${cant(m.cantidad, m.unidad === 'u')}</b>`, csv: m => Number(m.cantidad) }, { h: 'Unidad', v: null, k: 'unidad' },
+    { h: 'Método', v: m => m.metodo === 'CRM' ? 'Desde el CRM' : MODOS_REPO[m.metodo] ? `${esc(MODOS_REPO[m.metodo])} <span class="mut">(${g(m.peso_despues_g)} − ${g(m.peso_antes_g)})</span>` : 'Escrito', csv: m => m.metodo === 'CRM' ? 'CRM' : MODOS_REPO[m.metodo] || 'Escrito' },
     { h: 'Antes g', v: null, csv: m => m.peso_antes_g === '' ? '' : Number(m.peso_antes_g) }, { h: 'Después g', v: null, csv: m => m.peso_despues_g === '' ? '' : Number(m.peso_despues_g) },
     { h: 'Registró', v: m => esc(nomT(m.trabajadora_id)), csv: m => nomT(m.trabajadora_id) }, { h: 'Nota', v: m => esc(m.observacion), k: 'observacion' },
-    { h: 'Estado', v: m => anul[m.id] ? tag('Anulada: ' + anul[m.id].motivo_anulacion, '') : `<button class="sm sec" data-anular="${esc(m.id)}">Anular</button>`,
+    { h: 'Estado', v: m => anul[m.id] ? tag('Anulada: ' + anul[m.id].motivo_anulacion, '') : `<button class="sm sec" data-anular="${esc(m.id)}">${m.tipo === 'CRM_IGNORADO' ? 'Volver a pendientes' : 'Anular'}</button>`,
       csv: m => anul[m.id] ? 'ANULADA: ' + anul[m.id].motivo_anulacion : 'VIGENTE' }];
-  v.innerHTML = barraSub(v, 'Reposición de stock', '', true) + `
-    <p class="mut" style="margin-top:0">Registre aquí lo que entra durante el día (llegó mercadería, se rellenó un envase). Así el siguiente pesaje o conteo no marca "aumento" y las diferencias descuentan lo repuesto. <b>Productos por unidades:</b> unidades que entraron. <b>Productos que se pesan:</b> gramos de producto agregados al envase.</p>
+  v.innerHTML = barraSub(v, 'Entradas y salidas de stock', '', true) + (D.aprueba_crm && suc ? '<div id="movCrm"></div>' : '') + `
+    <p class="mut" style="margin-top:0">Registre aquí lo que entra durante el día (llegó mercadería, se rellenó un envase). ${D.aprueba_crm ? '<b>Si ya está en el CRM, no lo escriba aquí:</b> apruébelo arriba. ' : ''}Así el siguiente pesaje o conteo no marca "aumento" y las diferencias descuentan lo repuesto. <b>Productos por unidades:</b> unidades que entraron. <b>Productos que se pesan:</b> gramos de producto agregados al envase.</p>
     ${suc ? `<div class="card" style="display:grid;gap:8px;margin-bottom:14px"><h3 style="margin:0">Nueva reposición · ${esc((sucs.find(s => s.id === suc) || {}).nombre || suc)}</h3>
       <div id="rpFilas" style="display:grid;gap:8px"></div>
       <div class="row"><button class="sec sm" id="rpMas">+ Otro producto</button></div>
       <div class="row"><button id="rpOk">Registrar reposición</button><span class="mut" id="rpMsg"></span></div></div>`
       : '<p class="aviso warn">Elija una sucursal arriba para registrar una reposición.</p>'}
-    <h3 style="margin:4px 0 8px">Reposiciones del período</h3>` + tabla(cols.filter(c => c.v), rows);
+    <h3 style="margin:4px 0 8px">Movimientos del período</h3>` + tabla(cols.filter(c => c.v), rows);
   $('#btnCsv').onclick = () => descargarCSV('reposiciones', cols, rows);
   v.querySelectorAll('[data-anular]').forEach(b => b.onclick = () => anularRepo(b.dataset.anular));
+  pintarMovCrm();
   if (!suc) return;
   const cont = $('#rpFilas');
   const fila = () => {
@@ -462,6 +464,64 @@ function vReposiciones(v) {
     e.target.disabled = true;
     try { const r = await llamar('reposicion_registrar', { sucursal_id: suc, items }); aviso(`${r.creados} reposición(es) registradas ✔`, 'ok'); await cargar(); }
     catch (err) { e.target.disabled = false; aviso(err.message, 'bad', 6000); }
+  };
+}
+/* ---------- Entradas y salidas del CRM por aprobar (0.15.0) ---------- */
+const sucPanel = () => { const s = st.D.sucursales.filter(x => x.activa !== false && String(x.activa).toUpperCase() !== 'FALSE'); return st.f.suc || (s.length === 1 ? s[0].id : ''); };
+async function leerMovCrm() {
+  const suc = st.D && st.D.aprueba_crm ? sucPanel() : '';
+  st.mov = { suc, cargando: !!suc }; marcarTabRep(); pintarMovCrm();
+  if (!suc) return;
+  const yo = st.mov;
+  try { const r = await llamar('crm_movimientos', { sucursal_id: suc }); Object.assign(yo, { cargando: false, inicio: r.inicio, lista: r.disponible ? r.pendientes : null }); }
+  catch (e) { Object.assign(yo, { cargando: false, lista: null, error: e.message }); }
+  if (st.mov === yo) { marcarTabRep(); pintarMovCrm(); }
+}
+function marcarTabRep() {
+  const b = app.querySelector('[data-t="rep"]'), n = (st.mov && st.mov.lista || []).length;
+  if (b) b.innerHTML = 'Reposiciones' + (n ? ` <span class="st warn" style="padding:0 6px;margin:0">${n}</span>` : '');
+}
+const hLocal = iso => { const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
+function pintarMovCrm() {
+  const z = $('#movCrm'), M = st.mov; if (!z || !M) return;
+  const caja = h => { z.innerHTML = `<div class="card" style="display:grid;gap:10px;margin-bottom:14px"><div class="row spread"><h3 style="margin:0">Por aprobar, desde el CRM${M.lista && M.lista.length ? ` (${M.lista.length})` : ''}</h3><button class="sec sm" id="mcAct" ${M.cargando ? 'disabled' : ''}>Actualizar</button></div>${h}</div>`; $('#mcAct').onclick = leerMovCrm; };
+  if (M.cargando) return caja('<p class="mut" style="margin:0">Leyendo entradas y salidas del CRM…</p>');
+  if (!M.lista) return caja(`<p class="aviso warn" style="margin:0">No se pudo leer el CRM ahora. ${esc(M.error || '')}</p>`);
+  if (!M.lista.length) return caja(`<p class="mut" style="margin:0">Nada por aprobar ✔ Lo que registre en el CRM como ingreso o retiro aparecerá aquí (desde el ${esc(M.inicio.split('-').reverse().join('-'))}).</p>`);
+  const listo = m => m.claro;
+  const prods = st.D.recipientes.filter(r => r.activo && r.sucursal_id === M.suc).sort((a, b) => a.producto.localeCompare(b.producto));
+  const ok = M.lista.filter(listo).length;
+  caja(`<p class="mut" style="margin:0">Apruebe solo si el producto <b>entró o salió de verdad</b>. Si fue una corrección del número de stock, toque <b>No corresponde</b>. El CRM no se modifica.<br>Lo que no apruebe <b>se aprueba solo a las 15:00 y a las 20:40</b> (domingo: 15:00 y 16:40), antes de los cierres, menos lo marcado <b>Necesita su decisión</b>.</p>
+    <div style="display:grid;gap:8px">${M.lista.map((m, i) => { const u = m.unidad === 'u', ops = prods.filter(r => CC.esU(r) === u);
+      return `<div class="difcrm" data-mov="${i}"><div class="row spread"><span>${m.tipo === 'ingreso' ? tag('Entrada', 'ok', '+') : tag('Salida', 'warn', '−')} <b>${esc(m.producto)}</b> · <b>${m.tipo === 'ingreso' ? '+' : '−'}${cant(m.cantidad, u)}</b></span><span class="mut">${fecha(m.fecha)}</span></div>
+        ${m.nota ? `<span class="mut">${esc(m.nota)}</span>` : ''}
+        ${m.claro ? '' : `<span>${tag('Necesita su decisión', 'warn', '!')}${m.recipientes.length === 1 && !m.duplicado && !m.correccion ? ' <span class="mut">En el CRM y en el inventario la unidad es distinta (gramos o unidades)</span>' : ''}</span>`}
+        ${m.correccion ? '<span class="aviso warn" style="margin:0">Parece una corrección del stock: es igual a la diferencia que mostró el último inventario. Si solo corrigió el número, toque <b>No corresponde</b>.</span>' : ''}
+        ${m.duplicado ? `<span class="aviso warn" style="margin:0">Ya hay una reposición igual escrita a mano (${fecha(m.duplicado)}). Si es la misma, toque <b>No corresponde</b>.</span>` : ''}
+        <div class="row" style="gap:8px;align-items:end"><label style="flex:2;min-width:180px">Producto del inventario<select data-k="rec">${m.recipientes.length === 1 ? '' : `<option value="">${m.recipientes.length ? '¿En cuál envase?' : '¿Qué producto es?'}</option>`}${(m.recipientes.length ? ops.filter(r => m.recipientes.includes(r.id)) : ops).map(r => `<option value="${esc(r.id)}">${esc(r.producto)}</option>`).join('')}</select></label>
+          <label style="flex:1;min-width:170px">Hora en que ${m.tipo === 'ingreso' ? 'entró' : 'salió'}<input type="datetime-local" data-k="hora" value="${hLocal(m.fecha)}"></label>
+          <button data-ok>Aprobar</button><button class="sec" data-no>No corresponde</button></div></div>`; }).join('')}</div>
+    ${ok > 1 ? `<div class="row"><button class="ok" id="mcTodos">Aprobar los ${ok} que calzan</button></div>` : ''}`);
+  const item = i => { const d = z.querySelector(`[data-mov="${i}"]`), m = M.lista[i], h = d.querySelector('[data-k="hora"]').value;
+    return { crm_id: m.id, accion: 'APROBAR', recipiente_id: d.querySelector('[data-k="rec"]').value, fecha_hora: h && h !== hLocal(m.fecha) ? new Date(h).toISOString() : '' }; };
+  const enviar = async items => {
+    z.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    try { const r = await llamar('crm_mov_resolver', { sucursal_id: M.suc, items });
+      aviso(`${r.registrados} ${r.registrados === 1 ? 'movimiento listo' : 'movimientos listos'} ✔${r.recalculados.length ? ' Ventas CRM se volvió a calcular.' : ''}`, 'ok', 5000); await cargar(); }
+    catch (e) { aviso(e.message, 'bad', 8000); pintarMovCrm(); }
+  };
+  z.querySelectorAll('[data-mov]').forEach(d => { const i = Number(d.dataset.mov), m = M.lista[i];
+    d.querySelector('[data-ok]').onclick = async () => { const it = item(i); if (!it.recipiente_id) return aviso('Elija el producto del inventario', 'bad');
+      if (m.duplicado && !(await CC.confirmar('¿Aprobar igual?', 'Ya hay una reposición igual escrita a mano. Si la aprueba, el producto se sumará dos veces.', { si: 'Sí, son dos entradas' }))) return;
+      enviar([it]); };
+    d.querySelector('[data-no]').onclick = () => {
+      const w = CC.ventana('No corresponde', `<p style="margin:0">${esc(m.producto)}: ${m.tipo === 'ingreso' ? '+' : '−'}${cant(m.cantidad, m.unidad === 'u')}. No entrará al inventario y no volverá a aparecer. El CRM no cambia.</p>
+        <label>Motivo<input id="mcMot" value="${m.duplicado ? 'Ya estaba escrito a mano' : 'Corrección del stock'}"></label><button id="mcNo">Confirmar</button>`);
+      w.el.querySelector('#mcNo').onclick = () => { const mot = w.el.querySelector('#mcMot').value.trim(); if (!mot) return aviso('Indique el motivo', 'bad'); w.cerrar(); enviar([{ crm_id: m.id, accion: 'IGNORAR', motivo: mot }]); };
+    }; });
+  const t = $('#mcTodos'); if (t) t.onclick = async () => {
+    const xs = M.lista.map((m, i) => [m, i]).filter(([m]) => listo(m));
+    if (await CC.confirmar('¿Aprobar todos estos?', xs.map(([m]) => `${m.producto} ${m.tipo === 'ingreso' ? '+' : '−'}${cant(m.cantidad, m.unidad === 'u')}`).join(' · '), { si: 'Aprobar' })) enviar(xs.map(([, i]) => item(i)));
   };
 }
 /* Reposición pesada con la balanza: tres formas (ver METODOS_REPO en el servidor). Agregado = después − antes. */
@@ -533,10 +593,10 @@ function pesarRepo(r, listo) {
 
 function anularRepo(id) {
   const m = st.D.movimientos.find(x => x.id === id);
-  const w = CC.ventana('Anular reposición', `<p style="margin:0">${esc(rec(m.recipiente_id).producto)}: +${cant(m.cantidad, m.unidad === 'u')} (${fecha(m.fecha_hora)}). No se borra: queda registrada como anulada, con su nombre y el motivo.</p>
-    <label>Motivo<input id="anMot" placeholder="ej: se ingresó dos veces"></label><button class="danger" id="anOk">Anular</button>`);
+  const w = CC.ventana(m.tipo === 'CRM_IGNORADO' ? 'Volver a pendientes' : 'Anular movimiento', `<p style="margin:0">${m.tipo === 'CRM_IGNORADO' ? esc(m.observacion) : `${esc(rec(m.recipiente_id).producto)}: ${Number(m.cantidad) > 0 ? '+' : ''}${cant(m.cantidad, m.unidad === 'u')}`} (${fecha(m.fecha_hora)}). No se borra: queda anulado, con su nombre y el motivo.${m.crm_id ? ' Como viene del CRM, volverá a la lista por aprobar.' : ''}</p>
+    <label>Motivo<input id="anMot" placeholder="ej: se ingresó dos veces"></label><button class="danger" id="anOk">${m.tipo === 'CRM_IGNORADO' ? 'Volver a pendientes' : 'Anular'}</button>`);
   w.el.querySelector('#anOk').onclick = async () => {
-    try { await llamar('reposicion_anular', { id, motivo: w.el.querySelector('#anMot').value }); w.cerrar(); aviso('Reposición anulada ✔', 'ok'); cargar(); }
+    try { await llamar('reposicion_anular', { id, motivo: w.el.querySelector('#anMot').value }); w.cerrar(); aviso('Listo ✔', 'ok'); cargar(); }
     catch (e) { aviso(e.message, 'bad'); }
   };
 }
