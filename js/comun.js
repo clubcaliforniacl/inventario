@@ -2,7 +2,7 @@
  * Funciones comunes: configuración del equipo, llamadas al servidor, sesión, acceso con PIN y avisos.
  */
 const CC = (() => {
-  const PAG_VER = '0.15.0';  // versión de la página (debe coincidir con ?v= en los .html)
+  const PAG_VER = '0.16.0';  // versión de la página (debe coincidir con ?v= en los .html)
   const CFG_KEY = 'cc_cfg', SES_KEY = 'cc_ses', SES_MIN = 30;
 
   /* ---------- utilidades ---------- */
@@ -210,5 +210,9 @@ const CC = (() => {
     };
   }
 
-  return { PAG_VER, $, esc, g, esU, cant, fecha, diasDesde, cfg, guardarCfg, llamar, sesion, cerrarSesion, tocarSesion, sucursalEquipo, aviso, ventana, confirmar, requerirSesion, cambiarPin, catalogo: null };
+  /** Pesos: $1.234.567 · montoDe lee lo escrito (null si está vacío). */
+  const pesos = n => (n < 0 ? '−$' : '$') + Math.abs(Math.round(Number(n))).toLocaleString('es-CL', { useGrouping: 'always' });
+  const montoDe = el => { const d = el.value.replace(/\D/g, ''); return d ? Number(d) : null; };
+  const campoMonto = el => { el.oninput = () => { const n = montoDe(el); el.value = n === null ? '' : pesos(n); }; el.oninput(); };
+  return { pesos, montoDe, campoMonto, PAG_VER, $, esc, g, esU, cant, fecha, diasDesde, cfg, guardarCfg, llamar, sesion, cerrarSesion, tocarSesion, sucursalEquipo, aviso, ventana, confirmar, requerirSesion, cambiarPin, catalogo: null };
 })();

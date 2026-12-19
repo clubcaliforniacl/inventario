@@ -85,7 +85,8 @@ async function cargar() {
     if (pi.recortado) { st.f.desde = pi.inicio; $('#fDes').value = pi.inicio; }
     $('#avisoPiloto').innerHTML = pi.es ? `<p class="aviso warn" style="margin:0"><b>Prueba piloto.</b> Estos datos son anteriores al inicio oficial (${dia(pi.inicio)}) y no se suman a las estadísticas.</p>`
       : pi.recortado ? `<p class="aviso" style="margin:0">Se muestra desde el inicio oficial (${dia(pi.inicio)}). Para ver la prueba piloto, elija fechas anteriores a ese día.</p>` : '';
-    pintarFiltros(); pintar(); leerMovCrm();
+    if (st.D.ve_caja && !app.querySelector('[data-t="caja"]')) app.querySelector('[data-t="crm"]').insertAdjacentHTML('afterend', '<button data-t="caja">Efectivo</button>');
+    st.caja = null; pintarFiltros(); pintar(); leerMovCrm();
   } catch (e) {
     if (e.codigo === 'SESION' || e.codigo === 'PIN') { aviso('La sesión expiró', 'warn'); setTimeout(() => location.reload(), 1000); return; }
     $('#vista').innerHTML = `<p class="aviso bad"></p>`; $('#vista p').textContent = e.message;
@@ -134,7 +135,7 @@ function pintarFiltros() {
 function pintar() {
   if (!st.D) return;
   const v = $('#vista'), x = derivados();
-  ({ inv: vInventarios, cump: vCumplimiento, proc: vProcedimientos, pes: vPesajes, dif: vDiferencias, rep: vReposiciones, crm: vContraste, inc: vIncidencias, tar: vTaras, conf: vTurnos })[st.tab](v, x);
+  ({ inv: vInventarios, cump: vCumplimiento, proc: vProcedimientos, pes: vPesajes, dif: vDiferencias, rep: vReposiciones, crm: vContraste, caja: vCaja, inc: vIncidencias, tar: vTaras, conf: vTurnos })[st.tab](v, x);
 }
 function barraSub(v, titulo, extra, csv) {
   return `<div class="sub"><h2>${titulo}</h2><div class="row">${extra || ''}${csv ? '<button class="sec sm" id="btnCsv">Descargar para Excel (CSV)</button>' : ''}</div></div>`;
@@ -745,6 +746,73 @@ function vIncidencias(v, x) {
 }
 
 /* ---------- 6. Taras ---------- */
+function vCaja(v) {
+  const D = st.D, $$ = CC.pesos, suc = sucPanel(), dia = f => f.split('-').reverse().join('-');
+  if (!D.ve_caja) { v.innerHTML = ''; return; }
+  if (!suc) { v.innerHTML = barraSub(v, 'Efectivo', '', false) + '<p class="aviso warn">Elija una sucursal arriba.</p>'; return; }
+  const C = st.caja;
+  if (!C || C.suc !== suc) {
+    const yo = st.caja = { suc };
+    v.innerHTML = barraSub(v, 'Efectivo', '', false) + '<p class="mut">Leyendo conteos y ventas en efectivo…</p>';
+    llamar('caja_ver', { sucursal_id: suc, desde: st.f.desde, hasta: st.f.hasta }).then(r => { yo.r = r; }, e => { yo.error = e.message; }).then(() => { if (st.caja === yo && st.tab === 'caja') vCaja($('#vista')); }).catch(e => aviso('No se pudo mostrar el efectivo: ' + e.message, 'bad', 8000));
+    return;
+  }
+  if (C.error) { v.innerHTML = barraSub(v, 'Efectivo', '', false) + '<p class="aviso bad"></p>'; v.querySelector('p').textContent = C.error; return; }
+  if (!C.r) return;
+  const R = C.r, releer = () => { st.caja = null; vCaja(v); };
+  const nom = c => ({ APERTURA: 'Apertura', CIERRE: 'Cierre' }[c.tipo] || 'Conteo') + (c.turno && c.turno !== 'UNICO' ? ' ' + c.turno : '');
+  const dif = x => x === null ? '<span class="mut">—</span>' : x === 0 ? tag('Cuadra', 'ok', '✔') : tag((x > 0 ? 'Sobra ' : 'Falta ') + $$(Math.abs(x)), x > 0 ? 'warn' : 'bad', x > 0 ? '+' : '−');
+  const val = x => x === null ? '<span class="mut">—</span>' : $$(x);
+  // Resumen por día: desde el conteo anterior al día hasta su último conteo
+  const dias = [...new Set(R.conteos.map(c => c.dia))].sort().reverse().map(d => {
+    const cs = R.conteos.filter(c => c.dia === d), con = cs.filter(c => !c.primero), s = k => con.some(c => c[k] === null) || !con.length ? null : con.reduce((a, c) => a + c[k], 0);
+    return { dia: d, habia: cs[0].primero ? cs[0].contado : cs[0].habia, entro: s('entro'), salio: s('salio'), contado: cs[cs.length - 1].contado, diferencia: s('diferencia') };
+  });
+  const cDia = [{ h: 'Día', v: x => `<b>${dia(x.dia)}</b>`, csv: x => x.dia }, { h: 'Había', num: 1, v: x => val(x.habia), csv: x => x.habia }, { h: 'Entró (CRM)', num: 1, v: x => val(x.entro), csv: x => x.entro },
+    { h: 'Retiros', num: 1, v: x => val(x.salio), csv: x => x.salio }, { h: 'Contado final', num: 1, v: x => `<b>${$$(x.contado)}</b>`, csv: x => x.contado }, { h: 'Diferencia del día', v: x => dif(x.diferencia), csv: x => x.diferencia }];
+  const conteos = R.conteos.slice().reverse(), retiros = R.retiros.slice().reverse();
+  const cCon = [{ h: 'Fecha', v: c => fecha(c.fecha) }, { h: 'Conteo', v: c => `<b>${nom(c)}</b>${c.corregido ? ` <span class="mut">corregido: ${esc(c.corregido)}</span>` : ''}` }, { h: 'Contó', v: c => esc(nomT(c.trabajadora_id)) },
+    { h: 'Había', num: 1, v: c => val(c.habia) }, { h: 'Entró (CRM)', num: 1, v: c => val(c.entro) }, { h: 'Retiros', num: 1, v: c => val(c.salio) }, { h: 'Debería haber', num: 1, v: c => val(c.deberia) },
+    { h: 'Contado', num: 1, v: c => `<b>${$$(c.contado)}</b><br><span class="mut">${$$(c.billetes)} billetes<br>${$$(c.monedas)} monedas</span>` }, { h: 'Diferencia', v: c => c.primero ? '<span class="mut">Primer conteo</span>' : dif(c.diferencia) }, { h: '', v: c => `<button class="sec sm" data-cor="${esc(c.id)}">Corregir</button>` }];
+  const cRet = [{ h: 'Cuándo se sacó', v: m => fecha(m.fecha) }, { h: 'Monto', num: 1, v: m => `<b>${$$(m.monto)}</b>` }, { h: 'Quién lo sacó', v: m => esc(nomT(m.retirado_por)) }, { h: 'Nota', v: m => esc(m.observacion) }, { h: 'Anotado', v: m => `<span class="mut">${fecha(m.registrado)}</span>` }, { h: '', v: m => `<button class="sec sm" data-aret="${esc(m.id)}">Anular</button>` }];
+  const A = R.ahora;
+  v.innerHTML = barraSub(v, 'Efectivo', '<button class="sec sm" id="cjAct">Actualizar</button><button class="sm" id="cjRet">Registrar retiro</button>', true)
+    + '<p class="mut" style="margin:0 0 10px">Solo usted ve esta pestaña. Debería haber = conteo anterior + ventas en efectivo del CRM − retiros.</p>'
+    + (R.aviso ? `<p class="aviso warn">No se pudieron leer las ventas del CRM: ${esc(R.aviso)}</p>` : '')
+    + (A ? `<div class="cuenta" style="margin-bottom:12px"><div><span>Último conteo</span><b>${$$(A.habia)}</b></div><div><span>Entró después</span><b>${val(A.entro)}</b></div><div><span>Retiros después</span><b>${$$(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${val(A.deberia)}</b></div></div>`
+      : '<p class="aviso">Todavía no hay conteos. El primero aparecerá cuando alguien termine una apertura o un cierre y escriba el efectivo.</p>')
+    + (R.sin_conteo.length ? `<p class="aviso warn">Terminados sin contar el efectivo: ${R.sin_conteo.map(x => `${nom(x)} del ${dia(x.dia)}`).join(', ')}.</p>` : '')
+    + (dias.length ? '<h3 style="margin:4px 0 8px">Por día</h3>' + tabla(cDia, dias) + '<h3 style="margin:16px 0 8px">Cada conteo</h3>' + tabla(cCon, conteos)
+      + '<p class="mut">Si en un conteo sobra y en el siguiente falta lo mismo, lo más probable es una venta registrada tarde en el CRM.</p>' : '')
+    + '<h3 style="margin:16px 0 8px">Retiros</h3>' + (retiros.length ? tabla(cRet, retiros) : '<p class="mut">Sin retiros en estas fechas.</p>');
+  $('#cjAct').onclick = releer; $('#btnCsv').onclick = () => descargarCSV('efectivo_' + suc, cDia, dias);
+  const enviar = async (b, acc, datos, w, ok) => { b.disabled = true; try { await llamar(acc, datos); w.cerrar(); aviso(ok, 'ok'); releer(); } catch (e) { b.disabled = false; aviso(e.message, 'bad', 7000); } };
+  $('#cjRet').onclick = () => {
+    const id = crypto.randomUUID(), uc = R.ultimo_cierre;
+    const w = CC.ventana('Registrar retiro', `<label>Monto que sacó<input id="rtM" inputmode="numeric" autocomplete="off" placeholder="$0"></label>
+      <div style="display:grid;gap:8px"><b>¿Cuándo lo sacó?</b>
+        ${uc ? `<label class="chk"><input type="radio" name="rtC" value="cierre">Después del último cierre (${fecha(uc)})</label>` : ''}
+        <label class="chk"><input type="radio" name="rtC" value="ahora">Ahora</label><label class="chk"><input type="radio" name="rtC" value="otro">En otro momento</label>
+        <input type="datetime-local" id="rtF" value="${hLocal(new Date().toISOString())}" hidden></div>
+      <label>¿Quién lo sacó?<select id="rtQ"><option value="">Elija…</option>${D.trabajadoras.filter(t => t.activa).map(t => `<option value="${esc(t.id)}" ${t.id === st.user.id ? 'selected' : ''}>${esc(t.nombre)}</option>`).join('')}</select></label>
+      <label>Nota (opcional)<input id="rtN" autocomplete="off"></label><button class="big" id="rtOk">Registrar retiro</button>`);
+    const q = s => w.el.querySelector(s); CC.campoMonto(q('#rtM'));
+    w.el.querySelectorAll('[name=rtC]').forEach(r => { r.onchange = () => { q('#rtF').hidden = r.value !== 'otro'; }; });
+    q('#rtOk').onclick = async () => {
+      const m = CC.montoDe(q('#rtM')), c = w.el.querySelector('[name=rtC]:checked'); if (!m) return aviso('Escriba el monto', 'bad'); if (!c) return aviso('Elija cuándo lo sacó', 'bad'); if (!q('#rtQ').value) return aviso('Elija quién lo sacó', 'bad');
+      const f = c.value === 'cierre' ? new Date(new Date(uc).getTime() + 1000) : c.value === 'otro' ? new Date(q('#rtF').value) : null;
+      if (f && isNaN(f)) return aviso('Elija la fecha y la hora', 'bad');
+      enviar(q('#rtOk'), 'caja_retiro', { id, sucursal_id: suc, monto: m, retirado_por: q('#rtQ').value, fecha_hora: f ? f.toISOString() : '', observacion: q('#rtN').value }, w, 'Retiro registrado ✔');
+    };
+  };
+  v.querySelectorAll('[data-aret]').forEach(b => { b.onclick = () => { const m = R.retiros.find(x => x.id === b.dataset.aret);
+    const w = CC.ventana('Anular retiro', `<p style="margin:0">${$$(m.monto)} del ${fecha(m.fecha)}. No se borra: queda como anulado.</p><label>Motivo<input id="cjM"></label><button id="cjO">Anular</button>`);
+    w.el.querySelector('#cjO').onclick = e => { const t = w.el.querySelector('#cjM').value.trim(); if (!t) return aviso('Indique el motivo', 'bad'); enviar(e.target, 'caja_anular', { id: m.id, motivo: t }, w, 'Retiro anulado ✔'); }; }; });
+  v.querySelectorAll('[data-cor]').forEach(b => { b.onclick = () => { const c = R.conteos.find(x => x.id === b.dataset.cor);
+    const w = CC.ventana('Corregir conteo', `<p style="margin:0">${nom(c)}, ${fecha(c.fecha)}: se contó ${$$(c.contado)}. El valor anterior queda guardado.</p><label>Billetes: total correcto<input id="cjV" inputmode="numeric" autocomplete="off" value="${c.billetes}"></label><label>Monedas: total correcto<input id="cjW" inputmode="numeric" autocomplete="off" value="${c.monedas}"></label><label>Motivo<input id="cjM"></label><button id="cjO">Guardar</button>`);
+    CC.campoMonto(w.el.querySelector('#cjV')); CC.campoMonto(w.el.querySelector('#cjW'));
+    w.el.querySelector('#cjO').onclick = e => { const n = CC.montoDe(w.el.querySelector('#cjV')), n2 = CC.montoDe(w.el.querySelector('#cjW')), t = w.el.querySelector('#cjM').value.trim(); if (n === null || n2 === null || !t) return aviso('Escriba billetes, monedas y el motivo', 'bad'); enviar(e.target, 'caja_corregir', { id: c.id, billetes: n, monedas: n2, motivo: t }, w, 'Conteo corregido ✔'); }; }; });
+}
 function vTaras(v) {
   const rows = st.D.taras.filter(h => (!st.f.rec || h.recipiente_id === st.f.rec) && (!st.f.trab || h.trabajadora_id === st.f.trab) && (!st.f.suc || rec(h.recipiente_id).sucursal_id === st.f.suc))
     .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));

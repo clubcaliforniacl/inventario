@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.15.0';
+var VERSION = '0.16.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -48,6 +48,11 @@ var ESQUEMA = {
     'stock_crm', 'dif_stock', 'stock_estado', 'salida', 'vendido_crm', 'retiros_crm', 'diferencia', 'venta_estado', 'venta_tarde'],
   // Índice (se sobrescribe): último pesaje vigente por recipiente y el del procedimiento anterior, para comparar rápido
   Ultimos: ['recipiente_id', 'procedimiento_id', 'pesaje_id', 'fecha_hora', 'neto_g', 'tipo', 'turno', 'ant_procedimiento_id', 'ant_neto_g', 'ant_tipo', 'ant_turno', 'ant_fecha_hora'],
+  // 0.16.0: efectivo. CONTEO = lo contado al terminar una apertura o cierre · RETIRO = lo que sacó administración. Solo se agregan filas;
+  // corregir un conteo = fila nueva con anula_id; anular un retiro = fila ANULACION. Nunca se envía a las vendedoras ni por la API.
+  Caja: ['id', 'fecha_hora', 'sucursal_id', 'procedimiento_id', 'tipo', 'monto', 'trabajadora_id', 'observacion', 'anula_id', 'motivo', 'registrado',
+    'billetes', 'monedas',   // CONTEO: monto = billetes + monedas
+    'retirado_por'],         // RETIRO: id de quien sacó el dinero (lo anota administración)
   Config: ['clave', 'valor']
 };
 
@@ -71,12 +76,15 @@ var CONFIG_INICIAL = {
  * Inicio oficial de las estadísticas (decisión de administración, 2026-12-19). Lo anterior es prueba piloto: se conserva en las hojas,
  * pero el panel no lo mezcla con lo oficial y la primera apertura oficial no se compara con el último cierre del piloto.
  */
-var INICIO_OFICIAL = '2026-12-20';
+var INICIO_OFICIAL = '2026-12-22';   // martes 22 (decisión de administración, 19-12)
+var INICIO_MOV_CRM = '2026-12-20';   // las entradas y salidas del CRM se pueden aprobar desde antes, también en la prueba
 
 /** 0.14.0: únicos usuarios (id en Trabajadoras) que ven "Vendido en este turno". No basta el rol ADMIN. */
 var VENTAS_TURNO_USUARIOS = ['TD602D5'];
 /** 0.15.0: únicos usuarios que aprueban las entradas y salidas de stock del CRM. */
 var APRUEBAN_CRM_USUARIOS = ['TD602D5'];
+/** 0.16.0: únicos usuarios que ven el efectivo y registran retiros. */
+var CAJA_USUARIOS = ['TD602D5'];
 /** Aprobación automática antes de los cierres (decisión de administración). Día de turno único: cierra a las 17:00. */
 var HORAS_AUTO_CRM = { NORMAL: ['15:00', '20:40'], UNICO: ['15:00', '16:40'] };
 var DIAS_MOV_CRM = 14;   // cuántos días hacia atrás se buscan movimientos por aprobar
@@ -218,6 +226,11 @@ var ACCIONES = {
   procedimiento_iniciar: ['USUARIO', accProcIniciar_],
   pesajes_guardar: ['USUARIO', accPesajesGuardar_],
   procedimiento_terminar: ['USUARIO', accProcTerminar_],
+  caja_contar: ['USUARIO', accCajaContar_],      // 0.16.0: solo recibe el monto; no devuelve nada
+  caja_ver: ['ADMIN', accCajaVer_, 'SIN_BLOQUEO'],   // estas cuatro exigen estar en CAJA_USUARIOS
+  caja_retiro: ['ADMIN', accCajaRetiro_],
+  caja_anular: ['ADMIN', accCajaAnular_],
+  caja_corregir: ['ADMIN', accCajaCorregir_],
   procedimiento_traspasar: ['USUARIO', accProcTraspasar_],
   procedimiento_entregar: ['USUARIO', accProcEntregar_],
   reposicion_registrar: ['ADMIN', accReposicionRegistrar_],
@@ -657,6 +670,107 @@ function accProcEntregar_(d, u) {
 
 /* ====================== Reposición de stock (0.11.0) ====================== */
 
+/* ====================== Efectivo en caja (0.16.0) ====================== */
+
+function exigirCaja_(u) { if (CAJA_USUARIOS.indexOf(u.id) < 0) throw error_('Su usuario no puede ver el efectivo', 'PERMISO'); }
+function montoCaja_(x, minimo) {
+  var n = Number(x);
+  if (x === '' || x === null || x === undefined || !isFinite(n) || Math.round(n) !== n || n < minimo || n > 100000000) throw error_('Monto inválido');
+  return n;
+}
+/** Conteo de una apertura o cierre. Lo puede enviar cualquiera que haga el procedimiento; la respuesta no trae montos. */
+function accCajaContar_(d, u) {
+  var p = buscar_('Procedimientos', 'id', d.procedimiento_id);
+  if (!p) throw error_('Procedimiento no existe');
+  exigirSucursal_(u, p.sucursal_id);
+  var bi = montoCaja_(d.billetes, 0), mo = montoCaja_(d.monedas, 0), ahora = new Date(), t = new Date(d.fecha_hora);
+  if (!d.id) throw error_('Falta el identificador');
+  if (tablaUltimas_('Caja', 3000).some(function (c) { return c.id === d.id; })) return {};   // reenvío
+  if (isNaN(t.getTime()) || t > ahora || ahora - t > 864e5) t = ahora;
+  agregar_('Caja', { id: d.id, fecha_hora: t, sucursal_id: p.sucursal_id, procedimiento_id: p.id, tipo: 'CONTEO', monto: bi + mo, billetes: bi, monedas: mo, trabajadora_id: u.id, registrado: ahora });
+  return {};
+}
+/** Filas vigentes de una sucursal: sin anuladas, y de cada procedimiento solo el último conteo. */
+function cajaVigente_(suc) {
+  var filas = tabla_('Caja').filter(function (c) { return c.sucursal_id === suc; }), anul = {}, ult = {};
+  filas.forEach(function (c) { if (c.anula_id) anul[c.anula_id] = true; });
+  filas = filas.filter(function (c) { return !anul[c.id] && (c.tipo === 'CONTEO' || c.tipo === 'RETIRO'); });
+  filas.forEach(function (c) { if (c.tipo === 'CONTEO') ult[c.procedimiento_id] = c.id; });
+  return filas.filter(function (c) { return c.tipo === 'RETIRO' || ult[c.procedimiento_id] === c.id; })
+    .map(function (c) { return Object.assign({}, c, { t: new Date(c.fecha_hora), monto: Number(c.monto) || 0 }); })
+    .sort(function (a, b) { return a.t - b.t; });
+}
+/**
+ * Cada conteo contra el anterior: debería = conteo anterior + ventas en efectivo del CRM − retiros.
+ * Se calcula al momento, así un retiro anotado al día siguiente con su hora real corrige solo el conteo que corresponde.
+ */
+function accCajaVer_(d, u) {
+  exigirCaja_(u); exigirSucursal_(u, d.sucursal_id);
+  var r = rangoFechas_(d), todo = cajaVigente_(d.sucursal_id), procs = {}, prueba = r.hasta < INICIO_OFICIAL;
+  var vig = todo.filter(function (c) { return (fechaOp_(c.t) < INICIO_OFICIAL) === prueba; });   // la prueba no se encadena con lo oficial
+  var conteos = vig.filter(function (c) { return c.tipo === 'CONTEO'; }), retiros = vig.filter(function (c) { return c.tipo === 'RETIRO'; });
+  tabla_('Procedimientos').forEach(function (p) { procs[p.id] = p; });
+  var previo = conteos.filter(function (c) { return fechaOp_(c.t) < r.desde; }).pop();
+  var inicio = previo || conteos[0], ventas = null, aviso = '';
+  if (inicio) {
+    if (crmListo_() && typeof crmEfectivo_ === 'function') { try { ventas = crmEfectivo_(d.sucursal_id, inicio.t); } catch (e) { aviso = e.message; } }
+    else aviso = 'El CRM no está conectado';
+  }
+  var entre = function (xs, a, b) { return xs.reduce(function (s, x) { var t = x.t || x.fecha; return t > a && (!b || t <= b) ? s + x.monto : s; }, 0); };
+  var paso = function (ant, hasta) {
+    var entro = ventas ? entre(ventas, ant.t, hasta) : null, salio = entre(retiros, ant.t, hasta);
+    return { habia: ant.monto, desde: iso_(ant.t), entro: entro, salio: salio, deberia: entro === null ? null : ant.monto + entro - salio };
+  };
+  var filas = [];
+  conteos.forEach(function (c, i) {
+    var f = fechaOp_(c.t);
+    if (f < r.desde || f > r.hasta) return;
+    var p = procs[c.procedimiento_id] || {}, x = i ? paso(conteos[i - 1], c.t) : { habia: null, entro: null, salio: null, deberia: null };
+    filas.push(Object.assign(x, { id: c.id, fecha: iso_(c.t), dia: f, tipo: p.tipo || '', turno: p.turno || '', trabajadora_id: c.trabajadora_id, contado: c.monto, billetes: Number(c.billetes) || 0, monedas: Number(c.monedas) || 0,
+      primero: !i, diferencia: x.deberia === null ? null : c.monto - x.deberia, corregido: c.motivo || '' }));
+  });
+  var ultimo = conteos[conteos.length - 1], cierre = todo.filter(function (c) { return c.tipo === 'CONTEO' && (procs[c.procedimiento_id] || {}).tipo === 'CIERRE'; }).pop();
+  // Procedimientos terminados sin conteo (los traspasos no cuentan de nuevo)
+  var con = {}; conteos.forEach(function (c) { con[c.procedimiento_id] = true; });
+  var sin = inicio ? Object.keys(procs).map(function (k) { return procs[k]; }).filter(function (p) {
+    var f = fechaTxt_(p.fecha_operacional);
+    return p.sucursal_id === d.sucursal_id && p.estado !== 'EN_CURSO' && !p.traspaso_de && !con[p.id] && f >= r.desde && f <= r.hasta && new Date(p.fin) > conteos[0].t;
+  }).map(function (p) { return { dia: fechaTxt_(p.fecha_operacional), tipo: p.tipo, turno: p.turno }; }) : [];
+  return { conteos: filas, sin_conteo: sin, aviso: aviso, ahora: ultimo ? paso(ultimo, null) : null, ultimo_cierre: cierre ? iso_(cierre.t) : '',
+    retiros: retiros.filter(function (c) { var f = fechaOp_(c.t); return f >= r.desde && f <= r.hasta; })
+      .map(function (c) { return { id: c.id, fecha: iso_(c.t), dia: fechaOp_(c.t), monto: c.monto, retirado_por: c.retirado_por, observacion: c.observacion, registrado: iso_(new Date(c.registrado)) }; }) };
+}
+function accCajaRetiro_(d, u) {
+  exigirCaja_(u); exigirSucursal_(u, d.sucursal_id);
+  var monto = montoCaja_(d.monto, 1), ahora = new Date(), t = d.fecha_hora ? new Date(d.fecha_hora) : ahora;
+  if (!d.id) throw error_('Falta el identificador');
+  if (!buscar_('Trabajadoras', 'id', d.retirado_por)) throw error_('Elija quién sacó el dinero');
+  if (isNaN(t.getTime()) || t - ahora > 6e4 || ahora - t > 60 * 864e5) throw error_('Fecha u hora inválida');
+  if (tabla_('Caja').some(function (c) { return c.id === d.id; })) return {};   // doble toque
+  agregar_('Caja', { id: d.id, fecha_hora: t, sucursal_id: d.sucursal_id, tipo: 'RETIRO', monto: monto, retirado_por: d.retirado_por, trabajadora_id: u.id, observacion: String(d.observacion || '').trim(), registrado: ahora });
+  return {};
+}
+function filaCaja_(d, u, tipo) {
+  exigirCaja_(u);
+  var c = tabla_('Caja').filter(function (x) { return x.id === d.id && x.tipo === tipo; })[0];
+  if (!c) throw error_('Registro no encontrado');
+  exigirSucursal_(u, c.sucursal_id);
+  if (tabla_('Caja').some(function (x) { return x.anula_id === c.id; })) throw error_('Ya estaba corregido o anulado');
+  if (!String(d.motivo || '').trim()) throw error_('Indique el motivo');
+  return c;
+}
+function accCajaAnular_(d, u) {
+  var c = filaCaja_(d, u, 'RETIRO');
+  agregar_('Caja', { id: Utilities.getUuid(), fecha_hora: new Date(), sucursal_id: c.sucursal_id, tipo: 'ANULACION', monto: c.monto, trabajadora_id: u.id, anula_id: c.id, motivo: String(d.motivo).trim(), registrado: new Date() });
+  return {};
+}
+function accCajaCorregir_(d, u) {
+  var c = filaCaja_(d, u, 'CONTEO'), bi = montoCaja_(d.billetes, 0), mo = montoCaja_(d.monedas, 0);
+  agregar_('Caja', { id: Utilities.getUuid(), fecha_hora: new Date(c.fecha_hora), sucursal_id: c.sucursal_id, procedimiento_id: c.procedimiento_id, tipo: 'CONTEO', monto: bi + mo, billetes: bi, monedas: mo,
+    trabajadora_id: c.trabajadora_id, anula_id: c.id, motivo: String(d.motivo).trim(), registrado: new Date() });
+  return {};
+}
+
 /* ---------- Entradas y salidas del CRM (0.15.0) ----------
  * Se digitan una sola vez, en el CRM. Aquí se leen (solo lectura) y quedan en el inventario cuando se aprueban:
  *   ingreso → REPOSICION (+) · retiro → SALIDA (−) · "no corresponde" → CRM_IGNORADO (ej. corrección del stock, no movió producto).
@@ -680,13 +794,13 @@ function exigirAprobador_(u) { if (APRUEBAN_CRM_USUARIOS.indexOf(u.id) < 0) thro
 function movCrmPendientes_(suc) {
   var res = movCrmResueltos_(suc);
   return crmMovimientos_(suc, new Date(Date.now() - DIAS_MOV_CRM * 864e5)).filter(function (m) {
-    return (m.tipo === 'ingreso' || m.tipo === 'retiro') && m.cantidad > 0 && !res[m.id] && fechaOp_(new Date(m.fecha)) >= INICIO_OFICIAL;
+    return (m.tipo === 'ingreso' || m.tipo === 'retiro') && m.cantidad > 0 && !res[m.id] && fechaOp_(new Date(m.fecha)) >= INICIO_MOV_CRM;
   });
 }
 function accCrmMovimientos_(d, u) {
   exigirAprobador_(u); exigirSucursal_(u, d.sucursal_id);
   if (!crmListo_() || typeof crmMovimientos_ !== 'function') return { disponible: false };
-  return { disponible: true, inicio: INICIO_OFICIAL, pendientes: movCrmRevisados_(d.sucursal_id) };
+  return { disponible: true, inicio: INICIO_MOV_CRM, pendientes: movCrmRevisados_(d.sucursal_id) };
 }
 /**
  * Pendientes con su producto del inventario y sus dudas:
@@ -716,7 +830,7 @@ function movCrmRevisados_(suc) {
 function aprobarAutomatico_(ahora) {
   if (!crmListo_() || typeof crmMovimientos_ !== 'function') return;
   var hoy = fechaOp_(ahora), hhmm = iso_(ahora).slice(11, 16), props = PropertiesService.getScriptProperties();
-  if (hoy < INICIO_OFICIAL || hhmm < HORAS_AUTO_CRM.NORMAL[0]) return;
+  if (hoy < INICIO_MOV_CRM || hhmm < HORAS_AUTO_CRM.NORMAL[0]) return;
   if (props.getProperty('ESQUEMA_VER') !== VERSION) migrarEsquema_();
   var vistos = {};
   tabla_('Movimientos').forEach(function (m) { if (m.crm_id) vistos[String(m.crm_id)] = true; });
@@ -946,6 +1060,7 @@ function accPanelDatos_(d, u) {
     sucs.forEach(function (s) { secuenciaDia_(s.id, f).forEach(function (x) { esperado.push({ fecha: f, sucursal_id: s.id, tipo: x[0], turno: x[1] }); }); });
   }
   return {
+    ve_caja: !!u && CAJA_USUARIOS.indexOf(u.id) >= 0,   // 0.16.0
     aprueba_crm: !!u && APRUEBAN_CRM_USUARIOS.indexOf(u.id) >= 0 && crmListo_(),   // 0.15.0
     piloto: piloto, rango: r, hoy: fechaOp_(new Date()), config: config_(), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,
     recipientes: tabla_('Recipientes').map(limpiar_),

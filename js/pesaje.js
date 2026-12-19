@@ -635,8 +635,17 @@ function terminar() {
     ${faltan.length ? `<p class="aviso warn" style="margin:0">Faltan ${faltan.length}: ${resumenFaltan(faltan)}. Si nadie más los hará, indique el motivo en observaciones.</p>` : '<p class="aviso ok" style="margin:0">Todos los recipientes pesados ✔</p>'}
     ${al.length ? `<p class="mut" style="margin:0">Con alerta: ${al.map(p => esc((recs().find(r => r.id === p.recipiente_id) || {}).producto || p.recipiente_id)).join(', ')}</p>` : ''}
     <label>Observaciones${faltan.length ? ' (obligatorio)' : ' (opcional)'}<textarea id="tObs" placeholder="ej: se repuso almendras a mitad de turno">${esc(st.obs || '')}</textarea></label>
+    <div style="display:grid;gap:6px"><b>Efectivo en caja al ${st.proc.tipo === 'CIERRE' ? 'terminar' : 'empezar'} el turno</b>
+      <div class="row" style="gap:10px"><label style="flex:1;min-width:130px">Billetes: total en $<input id="tBil" inputmode="numeric" autocomplete="off" value="${st.efe && st.efe.proc === st.proc.id && st.efe.billetes !== null ? st.efe.billetes : ''}"></label>
+        <label style="flex:1;min-width:130px">Monedas: total en $<input id="tMon" inputmode="numeric" autocomplete="off" value="${st.efe && st.efe.proc === st.proc.id && st.efe.monedas !== null ? st.efe.monedas : ''}"></label></div>
+      <span class="mut" id="tTot"></span></div>
     <p class="mut" style="margin:0">Tiempo de esta sesión: ${min} min</p>
     <div class="row"><button class="big ok" id="tOk">Terminar procedimiento</button>${faltan.length ? '<button class="sec" data-cerrar>Seguir pesando</button>' : ''}</div>`);
+  const tBil = v.el.querySelector('#tBil'), tMon = v.el.querySelector('#tMon');
+  const totEfe = () => { const b = CC.montoDe(tBil), m = CC.montoDe(tMon); v.el.querySelector('#tTot').innerHTML = b === null && m === null ? '' : `Total: <b>${CC.pesos((b || 0) + (m || 0))}</b>`; return [b, m]; };
+  [tBil, tMon].forEach(i => { CC.campoMonto(i);
+    i.addEventListener('input', () => { const [b, m] = totEfe(); st.efe = b === null && m === null ? null : { proc: st.proc.id, billetes: b, monedas: m, hora: new Date().toISOString() }; }); });   // la hora del conteo es cuando se escribe
+  totEfe();
   const tEnt = v.el.querySelector('#tEnt');
   if (tEnt) tEnt.onclick = () => { v.el.remove(); entregar(faltan.length, ps.length); };
   const tSM = v.el.querySelector('#tSM');
@@ -658,6 +667,12 @@ function terminar() {
   v.el.querySelector('#tOk').onclick = async e => {
     const obs = st.obs = v.el.querySelector('#tObs').value.trim();
     if (faltan.length && !obs) return aviso('Escriba por qué faltan recipientes', 'bad');
+    const vacio = [tBil, tMon].filter(i => CC.montoDe(i) === null);
+    if (vacio.length === 1) { vacio[0].focus(); return aviso(`Faltan ${vacio[0] === tBil ? 'los billetes' : 'las monedas'}. Si no hay, escriba 0.`, 'bad', 5000); }
+    if (vacio.length) {
+      tBil.focus();
+      if (!(await confirmar('Falta el efectivo', 'Cuente el dinero de la caja y escriba cuánto hay en billetes y cuánto en monedas. Si no hay, escriba 0.', { si: 'Terminar sin contarlo', no: 'Volver' }))) return;
+    }
     if (st.proc.tipo !== 'CIERRE') return finalizar(obs);
     // Cierre: antes de terminar se compara con las ventas y el stock online. Si no se puede, el cierre sigue igual.
     e.target.disabled = true; e.target.textContent = 'Comparando con ventas y stock online…';
@@ -667,6 +682,8 @@ function terminar() {
     finalizar(obs, c || { disponible: false });
   };
   const finalizar = (obs, c) => {
+    if (st.efe && st.efe.proc === st.proc.id) encolar('caja_contar', { id: uuid(), procedimiento_id: st.proc.id, billetes: st.efe.billetes, monedas: st.efe.monedas, fecha_hora: st.efe.hora });
+    st.efe = null;
     encolar('procedimiento_terminar', { id: st.proc.id, observaciones: obs });
     localStorage.removeItem(K_ACTIVO);
     // Cierre completo seguido de una apertura: se ofrece el cambio de turno de inmediato (las dos presentes)
