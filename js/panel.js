@@ -93,7 +93,7 @@ async function cargar() {
   }
 }
 
-const TABS = [['inv', 'Inventarios'], ['cump', 'Cumplimiento'], ['proc', 'Procedimientos'], ['pes', 'Pesajes'], ['dif', 'Diferencias'], ['rep', 'Reposiciones'], ['crm', 'Ventas CRM'], ['inc', 'Incidencias'], ['tar', 'Taras'], ['conf', 'Turnos']];
+const TABS = [['inv', 'Inventarios'], ['res', 'Resumen e impresión'], ['cump', 'Cumplimiento'], ['proc', 'Procedimientos'], ['pes', 'Pesajes'], ['dif', 'Diferencias'], ['rep', 'Reposiciones'], ['crm', 'Ventas CRM'], ['inc', 'Incidencias'], ['tar', 'Taras'], ['conf', 'Turnos']];
 function render() {
   app.innerHTML = `<main>
     <section class="card" style="display:grid;gap:12px">
@@ -135,7 +135,8 @@ function pintarFiltros() {
 function pintar() {
   if (!st.D) return;
   const v = $('#vista'), x = derivados();
-  ({ inv: vInventarios, cump: vCumplimiento, proc: vProcedimientos, pes: vPesajes, dif: vDiferencias, rep: vReposiciones, crm: vContraste, caja: vCaja, inc: vIncidencias, tar: vTaras, conf: vTurnos })[st.tab](v, x);
+  ['#fDes', '#fHas', '#fTra'].map(i => $(i).closest('label')).concat($('#avisoPiloto'), app.querySelector('[data-r]').parentElement).forEach(e => e.classList.toggle('hidden', st.tab === 'res'));   // el resumen tiene sus propias fechas
+  ({ inv: vInventarios, res: vResumen, cump: vCumplimiento, proc: vProcedimientos, pes: vPesajes, dif: vDiferencias, rep: vReposiciones, crm: vContraste, caja: vCaja, inc: vIncidencias, tar: vTaras, conf: vTurnos })[st.tab](v, x);
 }
 function barraSub(v, titulo, extra, csv) {
   return `<div class="sub"><h2>${titulo}</h2><div class="row">${extra || ''}${csv ? '<button class="sec sm" id="btnCsv">Descargar para Excel (CSV)</button>' : ''}</div></div>`;
@@ -746,6 +747,74 @@ function vIncidencias(v, x) {
 }
 
 /* ---------- 6. Taras ---------- */
+/* ---------- Resumen por producto, para ver e imprimir (0.17.0) ---------- */
+const PERIODOS = { hoy: 'Hoy', ayer: 'Ayer', semana: 'Esta semana', semant: 'Semana pasada', mes: 'Este mes', mesant: 'Mes pasado', otro: 'Otras fechas' };
+function fechasPeriodo(k, hoy) {
+  const ds = (new Date(hoy + 'T12:00:00Z').getUTCDay() + 6) % 7, lun = sumaDias(hoy, -ds), m1 = hoy.slice(0, 8) + '01', fm = sumaDias(m1, -1);
+  return { hoy: [hoy, hoy], ayer: [sumaDias(hoy, -1), sumaDias(hoy, -1)], semana: [lun, hoy], semant: [sumaDias(lun, -7), sumaDias(lun, -1)], mes: [m1, hoy], mesant: [fm.slice(0, 8) + '01', fm] }[k];
+}
+function vResumen(v) {
+  const D = st.D, suc = sucPanel(), dm = f => f.split('-').reverse().join('-');
+  if (!suc) { v.innerHTML = barraSub(v, 'Resumen e impresión', '', false) + '<p class="aviso warn">Elija una sucursal arriba.</p>'; return; }
+  const S = st.res = st.res || { per: 'hoy', turno: '', mov: false, desde: D.hoy, hasta: D.hoy };
+  if (S.per !== 'otro') [S.desde, S.hasta] = fechasPeriodo(S.per, D.hoy);
+  const unDia = S.desde === S.hasta, turno = unDia ? S.turno : '', clave = [suc, S.desde, S.hasta, turno].join('|');
+  const ctrl = `<div class="row" style="gap:6px;margin-bottom:10px">${Object.entries(PERIODOS).map(([k, t]) => `<button class="sm ${k === S.per ? '' : 'sec'}" data-pr="${k}">${t}</button>`).join('')}</div>
+    <div class="row" style="gap:10px;align-items:end;margin-bottom:12px">${S.per === 'otro' ? `<label>Desde<input type="date" id="rsD" value="${S.desde}" max="${D.hoy}"></label><label>Hasta<input type="date" id="rsH" value="${S.hasta}" max="${D.hoy}"></label>` : ''}
+      ${unDia ? `<label>Turno<select id="rsT"><option value="">Día completo</option><option value="AM" ${turno === 'AM' ? 'selected' : ''}>Turno AM</option><option value="PM" ${turno === 'PM' ? 'selected' : ''}>Turno PM</option></select></label>` : ''}
+      ${chk('rsM', 'Solo productos con movimiento', S.mov)}</div>`;
+  const conectar = () => {
+    v.querySelectorAll('[data-pr]').forEach(b => { b.onclick = () => { S.per = b.dataset.pr; vResumen(v); }; });
+    const f = (id, k) => { const e = $(id); if (e) e.onchange = () => { if (k === 'mov') S.mov = e.checked; else if (k !== 'turno' && !e.value) return; else S[k] = e.value; if (S.desde > S.hasta) S[k === 'desde' ? 'hasta' : 'desde'] = e.value; vResumen(v); }; };
+    f('#rsD', 'desde'); f('#rsH', 'hasta'); f('#rsT', 'turno'); f('#rsM', 'mov');
+  };
+  if (S.clave !== clave || S.D !== D) {
+    S.clave = clave; S.D = D; S.r = null; S.error = '';
+    llamar('resumen_periodo', { sucursal_id: suc, desde: S.desde, hasta: S.hasta, turno }).then(r => { if (S.clave === clave) S.r = r; }, e => { if (S.clave === clave) S.error = e.message; })
+      .then(() => { if (st.tab === 'res' && S.clave === clave) vResumen($('#vista')); }).catch(e => aviso('No se pudo mostrar el resumen: ' + e.message, 'bad', 8000));
+  }
+  const R = S.r;
+  if (!R) {
+    v.innerHTML = barraSub(v, 'Resumen e impresión', '', false) + ctrl + (S.error ? `<p class="aviso bad">${esc(S.error)}</p>` : '<p class="mut">Leyendo pesajes y ventas del CRM…</p>');
+    return conectar();
+  }
+  const u = f => f.unidad === 'u', n = (f, x) => x === null ? '—' : x === 0 ? '0' : f.unidad ? cant(x, u(f)) : g(x), sg = (f, x) => x === null ? '—' : x === 0 ? '0' : (x > 0 ? '+' : '−') + cant(Math.abs(x), u(f));
+  const ok = f => (!f.recipientes ? !st.f.rec && !st.f.med : f.recipientes.split(',').some(id => (!st.f.rec || id === st.f.rec) && okMed(id)))
+    && (!S.mov || f.reposicion || f.vendido || f.retiros || f.diferencia || (f.inicio !== null && f.fin !== null && f.inicio !== f.fin));
+  const filas = R.filas.filter(ok).sort((a, b) => a.orden - b.orden || a.producto.localeCompare(b.producto));
+  const d0 = filas.map(f => f.desde.slice(0, 10)).filter(Boolean).sort()[0], d1 = filas.map(f => f.hasta.slice(0, 10)).filter(Boolean).sort().pop();
+  const otro = (x, d) => x && x.slice(0, 10) !== d ? ` (${x.slice(8, 10)}-${x.slice(5, 7)})` : '';   // pesado un día distinto al resto
+  // Diferencia con signo de caja: negativa = falta, positiva = sobra
+  const dif = f => f.diferencia === null ? null : -f.diferencia;
+  const cols = [{ h: 'Producto', v: f => esc(f.producto), csv: f => f.producto }, { h: 'Inicial', num: 1, v: f => n(f, f.inicio) + otro(f.desde, d0), csv: f => f.inicio },
+    { h: 'Reposición', num: 1, v: f => f.reposicion ? '+' + n(f, f.reposicion) : f.reposicion === null ? '—' : '0', csv: f => f.reposicion }, { h: 'Vendido (CRM)', num: 1, v: f => n(f, f.vendido), csv: f => f.vendido },
+    { h: 'Retiros', num: 1, v: f => n(f, f.retiros), csv: f => f.retiros }, { h: 'Final', num: 1, v: f => `<b>${n(f, f.fin)}</b>` + otro(f.hasta, d1), csv: f => f.fin },
+    { h: 'Diferencia', num: 1, v: f => sg(f, dif(f)), csv: dif }, { h: 'Stock CRM', num: 1, v: f => n(f, f.stock), csv: f => f.stock }, { h: 'Final − CRM', num: 1, v: f => sg(f, f.dif_stock), csv: f => f.dif_stock }];
+  const tot = (xs, k) => { const ys = xs.filter(f => f[k] !== null); return ys.length ? Math.round(ys.reduce((s, f) => s + f[k], 0) * 100) / 100 : null; };
+  const bloque = (tit, xs) => { if (!xs.length) return '';
+    const comp = xs.filter(f => f.inicio !== null && f.fin !== null), t = { unidad: xs[0].unidad }; ['inicio', 'reposicion', 'vendido', 'retiros', 'fin', 'diferencia', 'stock', 'dif_stock'].forEach(k => { t[k] = tot(comp, k); });
+    return `<h2>${tit}</h2><div class="scroll"><table class="res"><thead><tr>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${c.h}</th>`).join('')}</tr></thead><tbody>${xs.map(f => `<tr class="${f.estado === 'REVISAR' ? 'rev' : ''}">${cols.map(c => `<td class="${c.num ? 'num' : ''}">${c.v(f)}</td>`).join('')}</tr>`).join('')}</tbody>
+      <tfoot><tr><td>Total${comp.length < xs.length ? ` de ${comp.length} con inicial y final` : ''}</td>${cols.slice(1).map((c, i) => `<td class="num">${[n(t, t.inicio), t.reposicion ? '+' + n(t, t.reposicion) : n(t, t.reposicion), n(t, t.vendido), n(t, t.retiros), n(t, t.fin), sg(t, dif(t)), n(t, t.stock), sg(t, t.dif_stock)][i]}</td>`).join('')}</tr></tfoot></table></div>`; };
+  const sin = filas.filter(f => f.estado === 'SIN_PRODUCTO'), con = filas.filter(f => f.estado !== 'SIN_PRODUCTO'), rev = con.filter(f => f.estado === 'REVISAR').length, inc = con.filter(f => /^SIN_(APERTURA|CIERRE|REGISTROS)/.test(f.estado)).length;
+  const titulo = R.desde === R.hasta ? dm(R.desde) + (R.turno ? ` · Turno ${R.turno}` : ' · Día completo') : `${dm(R.desde)} al ${dm(R.hasta)}`;
+  const cuerpo = `<p class="enPant"><b>${esc(nomS(suc))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p>
+    ${R.aviso ? `<p class="aviso warn">Sin datos del CRM: ${esc(R.aviso)}</p>` : ''}${R.recortado ? '<p>Se muestra desde el inicio oficial; la prueba no se mezcla.</p>' : ''}
+    <p>${rev ? `<b>${rev} a revisar</b>` : R.aviso ? '' : 'Ninguno a revisar'}${inc ? `${rev || !R.aviso ? ' · ' : ''}${inc} sin apertura o sin cierre` : ''}${R.en_curso ? ' · hay un procedimiento en curso' : ''}</p>
+    ${con.length ? bloque('Se pesan (gramos)', con.filter(f => !u(f))) + bloque('Por unidades', con.filter(u)) : '<p>Sin productos para mostrar.</p>'}
+    ${sin.length ? `<p><b>Vendidos en el CRM con un nombre que no está en el inventario:</b> ${sin.map(f => `${esc(f.producto)} (${g(f.vendido)})`).join(', ')}</p>` : ''}
+    <p class="mut">Diferencia = Final − (Inicial + Reposición − Vendido − Retiros): − falta, + sobra. Destacado = a revisar. Stock CRM: el que tenía el CRM a la hora del último cierre.</p>`;
+  v.innerHTML = barraSub(v, 'Resumen e impresión', '<button class="sm" id="rsP">Imprimir</button>', true) + ctrl + `<div id="rsC">${cuerpo}</div>`;
+  conectar();
+  $('#btnCsv').onclick = () => descargarCSV('resumen_' + R.desde + '_' + R.hasta + (R.turno ? '_' + R.turno : ''), [{ h: 'Unidad', csv: f => f.unidad }].concat(cols), filas);
+  // Se espera el logo: si no alcanza a cargar, la hoja saldría sin él
+  $('#rsP').onclick = async () => { const i = armarImpresion(titulo, cuerpo, R); try { await Promise.race([i.decode(), new Promise(r => setTimeout(r, 3000))]); } catch (e) { /* se imprime sin logo */ } window.print(); };
+}
+function armarImpresion(titulo, cuerpo, R) {
+  let z = $('#impresion'); if (!z) { z = document.createElement('div'); z.id = 'impresion'; document.body.appendChild(z); }
+  const quien = R.desde === R.hasta ? R.responsables.map(p => `${proc(p.tipo, p.turno)}: ${esc(p.nombre)}${p.estado === 'INCOMPLETO' ? ' (incompleto)' : p.estado === 'EN_CURSO' ? ' (en curso)' : ''}`).join(' · ') : `${R.dias.length} ${R.dias.length === 1 ? 'día' : 'días'} con registros`;
+  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.17.0" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
+  return z.querySelector('img');
+}
 function vCaja(v) {
   const D = st.D, $$ = CC.pesos, suc = sucPanel(), dia = f => f.split('-').reverse().join('-');
   if (!D.ve_caja) { v.innerHTML = ''; return; }

@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.16.0';
+var VERSION = '0.17.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -239,6 +239,7 @@ var ACCIONES = {
   turnos_guardar: ['ADMIN', accTurnosGuardar_],
   // 0.12.0: contraste con el CRM. SIN_BLOQUEO: consultan el CRM fuera del bloqueo para no detener a las vendedoras.
   contraste_calcular: ['ADMIN', accContrasteCalcular_, 'SIN_BLOQUEO'],
+  resumen_periodo: ['ADMIN', accResumenPeriodo_, 'SIN_BLOQUEO'],   // 0.17.0
   crm_nombres: ['ADMIN', accCrmNombres_, 'SIN_BLOQUEO'],
   crm_movimientos: ['ADMIN', accCrmMovimientos_, 'SIN_BLOQUEO'],   // 0.15.0: exigen estar en APRUEBAN_CRM_USUARIOS
   crm_mov_resolver: ['ADMIN', accCrmMovResolver_, 'SIN_BLOQUEO'],
@@ -1380,6 +1381,64 @@ function contrasteEjecutar_(fecha, suc, quien) {
     revisar_turnos: filas.slice(dia).filter(function (f) { return f.estado === 'REVISAR'; }).length };
 }
 
+/**
+ * 0.17.0: resumen por producto de un turno, un día o un período, para ver e imprimir. Solo lee.
+ * Inicial = primera apertura del período; final = último cierre; reposición, ventas y retiros = lo ocurrido entre ambos pesajes.
+ * Stock CRM = el del último cierre del período. Si el CRM no responde, entrega igual lo pesado.
+ */
+function accResumenPeriodo_(d, u) {
+  exigirSucursal_(u, d.sucursal_id);
+  var r = rangoFechas_(d), suc = d.sucursal_id, recortado = r.desde < INICIO_OFICIAL && r.hasta >= INICIO_OFICIAL;
+  if (recortado) r = rangoFechas_({ desde: INICIO_OFICIAL, hasta: r.hasta });   // la prueba no se mezcla
+  var turno = r.desde === r.hasta && ['AM', 'PM'].indexOf(d.turno) >= 0 ? d.turno : null;
+  var procs = {}, dias = {}, r2 = function (n) { return Math.round(n * 100) / 100; };
+  tabla_('Procedimientos').forEach(function (p) { if (p.sucursal_id === suc && enRango_(p.fecha_operacional, r) && (!turno || p.turno === turno)) { procs[p.id] = p; dias[fechaTxt_(p.fecha_operacional)] = true; } });
+  var datos = { procs: procs, pesajes: tabla_('Pesajes').filter(function (x) { return procs[x.procedimiento_id]; }),
+    recs: tabla_('Recipientes').filter(function (x) { return x.sucursal_id === suc; }), repos: reposiciones_(suc).filter(function (m) { return m.tipo === 'REPOSICION'; }) };
+  var inv = inventarioDia_(datos, null), ahora = new Date(), aviso = '', crm = null, foto = null;
+  var ini = inv.items.reduce(function (m, it) { return it.ini && (!m || it.ini.h < m) ? it.ini.h : m; }, null);
+  var ultCierre = Object.keys(procs).map(function (id) { return procs[id]; }).filter(function (p) { return p.tipo === 'CIERRE' && p.estado !== 'EN_CURSO'; })
+    .sort(function (a, b) { return new Date(a.fin) - new Date(b.fin); }).pop();
+  // Fin del período: la medianoche del último día, o ahora si todavía no termina
+  var p2 = iso_(ahora), hoy = p2.slice(0, 10), finDia = r.hasta >= hoy ? ahora : new Date(Date.parse(r.hasta + 'T23:59:59Z') + (ahora.getTime() - Date.parse(p2.slice(0, 19) + 'Z')));
+  if (ini && crmListo_()) {
+    try {
+      var fotos = ultCierre ? fotosStockDia_(fechaTxt_(ultCierre.fecha_operacional), suc).filter(function (x) { return x.turno === ultCierre.turno; }) : [];
+      foto = fotos.filter(function (x) { return x.origen === 'CIERRE'; }).pop() || fotos.pop() || null;
+      var actual = !foto && !!inv.hasta && ahora - inv.hasta <= 36 * 36e5;
+      var hasta = inv.hasta || finDia;
+      crm = leerCrm_(suc, ini, hasta, { hastaDatos: actual ? ahora : new Date(Math.max(hasta, finDia, inv.lim || 0, foto ? foto.t : 0)), stockActual: actual });
+      if (actual && crm.stock) { var st = {}; Object.keys(crm.stock).forEach(function (n) { var k = normNombre_(n); st[k] = (st[k] || 0) + Number(crm.stock[n]); }); foto = { stock: st, t: crm.stock_hora ? new Date(crm.stock_hora) : ahora, origen: 'ACTUAL' }; }
+      crm.sinFoto = 'SIN_FOTO';
+    } catch (e) { crm = null; foto = null; aviso = e.message; }
+  } else if (ini) aviso = 'El CRM no está conectado';
+  var porRec = {}; inv.items.forEach(function (it) { porRec[it.rec.id] = it; });
+  var filas = contrasteArmar_(inv, crm || { ventas: [], retiros: [], movimientos: [] }, config_(), !!crm, foto).map(function (f) {
+    var its = String(f.recipientes || '').split(',').map(function (id) { return porRec[id]; }).filter(Boolean);
+    if (f.estado === 'SIN_CIERRE' || f.estado === 'SIN_APERTURA') {   // se muestra lo que haya
+      if (its.every(function (it) { return it.ini; })) {
+        f.inicio = r2(its.reduce(function (s, it) { return s + it.ini.v; }, 0)); f.inicio_hora = its[0].ini.h;
+        var k = claveCrm_(its[0].rec), suma = function (xs) { return r2(xs.reduce(function (s, x) { var t = new Date(x.fecha); return normNombre_(x.producto) === k && t > f.inicio_hora && t <= finDia ? s + Number(x.cantidad) : s; }, 0)); };
+        if (!turno) {
+          f.reposicion = r2(datos.repos.reduce(function (s, m) { var t = new Date(m.fecha_hora); return its.some(function (it) { return it.rec.id === m.recipiente_id; }) && t > f.inicio_hora && t <= finDia ? s + Number(m.cantidad) : s; }, 0));
+          if (crm) { f.vendido_crm = suma(crm.ventas); f.retiros_crm = suma(crm.retiros); }
+        }
+      }
+      if (its.every(function (it) { return it.fin; })) { f.fin = r2(its.reduce(function (s, it) { return s + it.fin.v; }, 0)); f.fin_hora = its[0].fin.h; }
+    }
+    if (!crm) ['vendido_crm', 'retiros_crm', 'diferencia', 'merma_pct', 'venta_tarde'].forEach(function (c) { delete f[c]; });
+    var o = { producto: f.producto || f.nombre_crm, recipientes: f.recipientes || '', unidad: f.unidad, estado: !crm && f.estado === 'REVISAR' ? 'SIN_CRM' : f.estado, orden: its.length ? Number(its[0].rec.orden) || 0 : 0 };
+    [['inicio', 'inicio'], ['reposicion', 'reposicion'], ['vendido', 'vendido_crm'], ['retiros', 'retiros_crm'], ['fin', 'fin'], ['diferencia', 'diferencia'], ['stock', 'stock_crm'], ['dif_stock', 'dif_stock']]
+      .forEach(function (c) { var x = f[c[1]]; o[c[0]] = x === undefined || x === '' ? null : Number(x); });
+    o.desde = f.inicio_hora ? iso_(f.inicio_hora) : ''; o.hasta = f.fin_hora ? iso_(f.fin_hora) : '';
+    return o;
+  });
+  var nom = nombres_();
+  return { desde: r.desde, hasta: r.hasta, turno: turno || '', recortado: recortado, prueba: r.hasta < INICIO_OFICIAL, generado: iso_(ahora), aviso: aviso, filas: filas,
+    stock_hora: foto ? iso_(foto.t) : '', dias: Object.keys(dias).sort(), en_curso: Object.keys(procs).some(function (id) { return procs[id].estado === 'EN_CURSO'; }),
+    responsables: Object.keys(procs).map(function (id) { return procs[id]; }).sort(function (a, b) { return new Date(a.inicio) - new Date(b.inicio); })
+      .map(function (p) { return { dia: fechaTxt_(p.fecha_operacional), tipo: p.tipo, turno: p.turno, estado: p.estado, nombre: lista_(p.participantes).concat(p.participantes ? [] : [p.trabajadora_id]).map(function (i) { return nom[i] || i; }).join(', ') }; }) };
+}
 function accContrasteCalcular_(d, u) {
   exigirSucursal_(u, d.sucursal_id);
   return contrasteEjecutar_(d.fecha, d.sucursal_id, u.id);

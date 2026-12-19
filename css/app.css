@@ -16,6 +16,7 @@ h1{font-size:22px}h2{font-size:20px}h3{font-size:17px}
 /* Barra superior */
 .top{position:sticky;top:0;z-index:20;background:var(--ink);color:#fff;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:10px 16px}
 .top .brand{font-weight:800;font-size:18px;margin-right:auto}
+.top .logo{width:44px;height:44px;border-radius:50%;margin-right:-4px}
 .top .brand small{display:block;font-weight:500;font-size:12px;color:#aab1bf}
 .top select,.top button{min-height:40px}
 .top .user{font-size:14px;color:#d8dce4}
@@ -96,10 +97,17 @@ tr.inactivo td{color:#9aa0ab}
 .teclado button{min-height:64px;font-size:26px;background:#fff;color:var(--ink);border:2px solid var(--line)}
 
 /* Etiquetas para imprimir */
-#etiquetas{display:none}
+#etiquetas,#impresion{display:none}
 @media print{
   body{background:#fff}
-  body>*:not(#etiquetas){display:none!important}
+  body>*:not(#etiquetas):not(#impresion){display:none!important}
+  #impresion:empty{display:none!important}#impresion{display:block!important;color:#111;font-size:9pt}
+  #impresion .enPant{display:none}#impresion tbody tr:last-child,#impresion tfoot tr{break-before:avoid}
+  #impresion .cab{display:flex;align-items:center;gap:5mm}#impresion .cab img{width:26mm;height:26mm}#impresion h1{font-size:15pt;margin:0}#impresion h2{font-size:11pt;margin:4mm 0 1.5mm}#impresion p{margin:1mm 0}
+  #impresion table{width:100%;border-collapse:collapse;min-width:0}#impresion thead{display:table-header-group}#impresion tfoot{display:table-row-group}#impresion .mut{font-size:8pt}#impresion .scroll{overflow:visible}#impresion tr{break-inside:avoid}
+  #impresion th,#impresion td{border:.3mm solid #999;padding:.7mm 1.6mm;text-align:left;font-size:8.5pt;background:none;position:static}
+  #impresion th{background:#e9ebef;-webkit-print-color-adjust:exact;print-color-adjust:exact}#impresion .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  #impresion .rev td{font-weight:700}#impresion .firma{display:flex;gap:12mm;margin-top:12mm}#impresion .firma span{flex:1;border-top:.3mm solid #333;padding-top:1mm;font-size:8pt}
   #etiquetas{display:grid!important;grid-template-columns:1fr 1fr;gap:6mm;padding:0}
   .etq{border:1.5px dashed #bbb;border-radius:4mm;padding:6mm 5mm 4mm;break-inside:avoid;display:grid;gap:2mm;text-align:center;align-content:space-between;min-height:42mm}
   .etq .marca{font-size:8pt;letter-spacing:.5px;color:#777}
@@ -131,3 +139,5 @@ td.num{white-space:nowrap}
 .difcrm{display:grid;gap:4px;border:1px solid #e3e5ea;border-radius:12px;padding:10px 12px;font-size:15px}
 .crm-l{display:block;font-size:12px;font-weight:400;color:var(--mut);white-space:nowrap}
 .crm-l.dif{color:#7a4a00;font-weight:600}
+/* Resumen de movimientos (0.17.0) */
+.res td.num,.res th.num{text-align:right;white-space:nowrap}.res tr.rev td{background:#fff5df!important}.res tfoot td{font-weight:700;border-top:2px solid var(--line)}
