@@ -29,11 +29,11 @@
       appendRow(r) { rows().push(r.map(enc)); persist(); },
       getLastRow: () => rows().length,
       getLastColumn: () => rows().reduce((m, r) => Math.max(m, r.length), 0),
-      setFrozenRows() {},
+      getMaxRows: () => 1e6, insertRowsAfter() {}, setFrozenRows() {},
       getRange(r, c, nr = 1, nc = 1) {
         return {
           getValues: () => rows().slice(r - 1, r - 1 + nr).map(row => { const o = []; for (let j = 0; j < nc; j++) o.push(dec(row[c - 1 + j] === undefined ? '' : row[c - 1 + j])); return o; }),
-          setValues(vs) { vs.forEach((vr, i) => { const row = rows()[r - 1 + i]; vr.forEach((v, j) => { while (row.length < c + j) row.push(''); row[c - 1 + j] = enc(v); }); }); persist(); },
+          setValues(vs) { vs.forEach((vr, i) => { while (rows().length < r + i) rows().push([]); const row = rows()[r - 1 + i]; vr.forEach((v, j) => { while (row.length < c + j) row.push(''); row[c - 1 + j] = enc(v); }); }); persist(); },
           setValue(v) { const row = rows()[r - 1]; while (row.length < c) row.push(''); row[c - 1] = enc(v); persist(); return this; },
           setFontWeight() { return this; }
         };
@@ -81,7 +81,7 @@
   }
   const cache = {};
   const g = {
-    SpreadsheetApp: { getActiveSpreadsheet: () => ss },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ss, flush() {} },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => db.props[k] || null, setProperty(k, v) { db.props[k] = v; persist(); },
       setProperties(o) { Object.assign(db.props, o); persist(); }, deleteProperty(k) { delete db.props[k]; persist(); } }) },
     CacheService: { getScriptCache: () => ({

@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.12.0';
+var VERSION = '0.13.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -40,6 +40,10 @@ var ESQUEMA = {
     'stock_crm', 'dif_stock', 'stock_estado', 'stock_origen', 'stock_hora'],  // stock del CRM al momento del cierre vs. lo pesado
   // Foto del stock de la sucursal en el CRM, tomada apenas termina cada cierre (el CRM no guarda historial). Solo se agregan filas.
   StockCRM: ['foto_id', 'fecha_hora', 'fecha', 'sucursal_id', 'turno', 'procedimiento_id', 'origen', 'producto_crm', 'stock'],
+  // 0.13.0: cada apertura y cierre terminado contra el stock online (CRM) llevado a la hora del pesaje; en cierres, además contra las ventas del turno.
+  // Solo se agregan filas; vale el último calculo_id de cada procedimiento.
+  ComparacionCRM: ['calculo_id', 'calculado', 'procedimiento_id', 'fecha', 'sucursal_id', 'turno', 'tipo', 'nombre_crm', 'recipientes', 'producto', 'unidad', 'fisico', 'hora',
+    'stock_crm', 'dif_stock', 'stock_estado', 'salida', 'vendido_crm', 'retiros_crm', 'diferencia', 'venta_estado'],
   // Índice (se sobrescribe): último pesaje vigente por recipiente y el del procedimiento anterior, para comparar rápido
   Ultimos: ['recipiente_id', 'procedimiento_id', 'pesaje_id', 'fecha_hora', 'neto_g', 'tipo', 'turno', 'ant_procedimiento_id', 'ant_neto_g', 'ant_tipo', 'ant_turno', 'ant_fecha_hora'],
   Config: ['clave', 'valor']
@@ -60,6 +64,21 @@ var CONFIG_INICIAL = {
   traspaso_max_min: 120,           // el traspaso de turno solo vale si el cierre terminó hace menos de esto
   contraste_tol_g: 2               // contraste con ventas: diferencia aceptada en productos que se pesan (en unidades no hay tolerancia)
 };
+
+/**
+ * Inicio oficial de las estadísticas (decisión de administración, 2026-12-19). Lo anterior es prueba piloto: se conserva en las hojas,
+ * pero el panel no lo mezcla con lo oficial y la primera apertura oficial no se compara con el último cierre del piloto.
+ */
+var INICIO_OFICIAL = '2026-12-20';
+
+/** Último pesaje sin los datos del piloto (desde el inicio oficial en adelante). No modifica la hoja. */
+function sinPiloto_(x) {
+  if (!x || fechaOp_(new Date()) < INICIO_OFICIAL) return x;
+  var previo = function (f) { return f && fechaOp_(new Date(f)) < INICIO_OFICIAL; };
+  if (previo(x.fecha_hora)) return null;
+  if (!previo(x.ant_fecha_hora)) return x;
+  return Object.assign({}, x, { ant_procedimiento_id: '', ant_neto_g: '', ant_tipo: '', ant_turno: '', ant_fecha_hora: '' });
+}
 
 /* ====================== Instalación ====================== */
 
@@ -197,7 +216,8 @@ var ACCIONES = {
   turnos_guardar: ['ADMIN', accTurnosGuardar_],
   // 0.12.0: contraste con el CRM. SIN_BLOQUEO: consultan el CRM fuera del bloqueo para no detener a las vendedoras.
   contraste_calcular: ['ADMIN', accContrasteCalcular_, 'SIN_BLOQUEO'],
-  crm_nombres: ['ADMIN', accCrmNombres_, 'SIN_BLOQUEO']
+  crm_nombres: ['ADMIN', accCrmNombres_, 'SIN_BLOQUEO'],
+  procedimiento_comparar: ['USUARIO', accProcComparar_, 'SIN_BLOQUEO']   // 0.13.0: aviso a la vendedora antes de terminar el cierre
 };
 
 function manejar_(req) {
@@ -439,7 +459,7 @@ function accProcEstado_(d, u) {
   });
   var recs = tabla_('Recipientes').filter(function (r) { return r.sucursal_id === d.sucursal_id && verdad_(r.activo); }).map(limpiar_);
   recs.sort(porParte_);   // parte 1: lo que se pesa · parte 2: lo que se cuenta
-  var ult = {}; tabla_('Ultimos').forEach(function (x) { ult[x.recipiente_id] = limpiar_(x); });
+  var ult = {}; tabla_('Ultimos').forEach(function (x) { var y = sinPiloto_(x); if (y) ult[x.recipiente_id] = limpiar_(y); });
   var res = { fecha: fecha, secuencia: secuencia, recipientes: recs, ultimos: ult, config: config_(),
     reposiciones: reposiciones_(d.sucursal_id).map(function (m) { return { recipiente_id: m.recipiente_id, fecha_hora: iso_(new Date(m.fecha_hora)), cantidad: Number(m.cantidad) }; }) };
   if (d.procedimiento_id) res.pesajes = pesajesVigentes_(d.procedimiento_id).map(limpiar_);
@@ -467,6 +487,7 @@ function accProcIniciar_(d, u) {
 /** Calcula las alertas de un pesaje. Misma regla que usa la pantalla (js/pesaje.js). */
 function alertas_(bruto, tara, neto, tipo, procId, ult, cfg, unidades, repo) {
   var a = [];
+  ult = sinPiloto_(ult);
   repo = Number(repo) || 0;   // reposiciones registradas después del pesaje de comparación
   if (unidades) {  // conteo: cualquier diferencia con el cierre o aumento se marca (tolerancia 0)
     var bu = base_(ult, procId);
@@ -551,6 +572,7 @@ function accPesajesGuardar_(d, u) {
 
 /** Valor de comparación: el último pesaje de otro procedimiento (o el anterior a ese, si se corrige dentro del mismo). */
 function base_(u, procId) {
+  u = sinPiloto_(u);
   if (!u) return null;
   if (u.procedimiento_id !== procId) return { neto: u.neto_g, tipo: u.tipo, procedimiento_id: u.procedimiento_id, fecha: u.fecha_hora };
   return u.ant_procedimiento_id ? { neto: u.ant_neto_g, tipo: u.ant_tipo, procedimiento_id: u.ant_procedimiento_id, fecha: u.ant_fecha_hora } : null;
@@ -764,13 +786,16 @@ function enRango_(v, r) { var f = v instanceof Date ? fechaOp_(v) : String(v).sl
 
 /** Todo lo que el panel necesita para un rango; los filtros finos y los cálculos se hacen en el navegador. */
 function accPanelDatos_(d) {
-  var r = rangoFechas_(d);
+  var r0 = rangoFechas_(d), r = r0;
+  // El piloto no se mezcla: si el rango cruza el inicio oficial, se muestra desde el inicio. Un rango solo del piloto se ve aparte.
+  var piloto = { inicio: INICIO_OFICIAL, recortado: r0.desde < INICIO_OFICIAL && r0.hasta >= INICIO_OFICIAL, es: r0.hasta < INICIO_OFICIAL };
+  if (piloto.recortado) r = rangoFechas_({ desde: INICIO_OFICIAL, hasta: r0.hasta });
   var suc = d.sucursal_id || '';
   var procs = tabla_('Procedimientos').filter(function (p) { return enRango_(p.fecha_operacional, r) && (!suc || p.sucursal_id === suc); })
     .map(function (p) { var o = limpiar_(p); o.fecha_operacional = fechaTxt_(p.fecha_operacional); return o; });
   var pes = tabla_('Pesajes').filter(function (p) { return enRango_(p.fecha_hora, r) && (!suc || p.sucursal_id === suc); })
     .map(function (p) { var o = limpiar_(p); delete o.paquete_hex; return o; });
-  var taras = tabla_('HistorialTaras').filter(function (h) { return enRango_(h.fecha, r); }).map(function (h) { var o = limpiar_(h); delete o.paquete_hex; return o; });
+  var taras = tabla_('HistorialTaras').filter(function (h) { return enRango_(h.fecha, r0); }).map(function (h) { var o = limpiar_(h); delete o.paquete_hex; return o; });
   // Secuencia esperada por día y sucursal (cumplimiento)
   var esperado = [];
   var sucs = tabla_('Sucursales').filter(function (s) { return verdad_(s.activa) && (!suc || s.id === suc); });
@@ -779,9 +804,10 @@ function accPanelDatos_(d) {
     sucs.forEach(function (s) { secuenciaDia_(s.id, f).forEach(function (x) { esperado.push({ fecha: f, sucursal_id: s.id, tipo: x[0], turno: x[1] }); }); });
   }
   return {
-    rango: r, hoy: fechaOp_(new Date()), config: config_(), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,
+    piloto: piloto, rango: r, hoy: fechaOp_(new Date()), config: config_(), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,
     recipientes: tabla_('Recipientes').map(limpiar_),
     contraste: contrasteVigente_(tabla_('Contraste').filter(function (c) { return enRango_(c.fecha, r) && (!suc || c.sucursal_id === suc); })),
+    comparaciones: comparacionVigente_(tabla_('ComparacionCRM').filter(function (c) { return enRango_(c.fecha, r) && (!suc || c.sucursal_id === suc); })),
     crm: { instalado: typeof crmLeer_ === 'function', conectado: !!PropertiesService.getScriptProperties().getProperty('CRM_REFRESH_TOKEN') },
     movimientos: tabla_('Movimientos').filter(function (m) { return enRango_(m.fecha_hora, r) && (!suc || m.sucursal_id === suc); }).map(limpiar_),
     trabajadoras: tabla_('Trabajadoras').map(publicoUsuario_),
@@ -1084,6 +1110,99 @@ function accContrasteCalcular_(d, u) {
   return contrasteEjecutar_(d.fecha, d.sucursal_id, u.id);
 }
 
+/* ---------- Apertura / cierre contra el stock online y las ventas (0.13.0) ---------- */
+
+function crmListo_() { return typeof crmLeer_ === 'function' && !!PropertiesService.getScriptProperties().getProperty('CRM_REFRESH_TOKEN'); }
+
+/**
+ * Compara un procedimiento con el CRM, producto por producto.
+ *  - stock_crm: stock actual del CRM devuelto a la hora del pesaje (se suman las ventas y retiros posteriores y se restan los ingresos).
+ *  - en un CIERRE: salida del turno (apertura + reposición − cierre) contra lo vendido y retirado en el CRM.
+ * Un producto que no está en el CRM con ese nombre queda NO_EN_CRM y no se marca como diferencia.
+ */
+function compararProc_(proc) {
+  var r2 = function (n) { return Math.round(n * 100) / 100; };
+  var suc = proc.sucursal_id, cfg = config_(), datos = datosDia_(fechaTxt_(proc.fecha_operacional), suc);
+  var solo = {}; solo[proc.id] = proc;
+  var inv = inventarioDia_({ procs: solo, pesajes: datos.pesajes, recs: datos.recs, repos: [] }, null);
+  var grupos = {}, desde = null, hasta = null;
+  inv.items.forEach(function (it) {
+    var k = claveCrm_(it.rec), x = it.ini || it.fin, gr = grupos[k] = grupos[k] || { recs: [], v: 0, h: null, falta: false };
+    if (!x) { gr.falta = true; return; }
+    gr.recs.push(it.rec); gr.v += x.v;
+    if (!gr.h || x.h > gr.h) gr.h = x.h;
+    if (!desde || x.h < desde) desde = x.h;
+    if (!hasta || x.h > hasta) hasta = x.h;
+  });
+  if (!desde) return [];
+  var turno = proc.tipo === 'CIERRE' ? inventarioDia_(datos, proc.turno) : null;
+  if (turno && turno.desde && turno.desde < desde) desde = turno.desde;
+  var ahora = new Date(), crm = crmLeer_(suc, desde, hasta, { hastaDatos: ahora, stockActual: true });
+  var stock = {}; Object.keys(crm.stock || {}).forEach(function (n) { var k = normNombre_(n); stock[k] = (stock[k] || 0) + Number(crm.stock[n]); });
+  var suma = function (xs, k, a) { return xs.reduce(function (s, x) { return normNombre_(x.producto) === k && new Date(x.fecha) > a ? s + Number(x.cantidad) : s; }, 0); };
+  var tipoMov = function (t) { return (crm.movimientos || []).filter(function (m) { return String(m.tipo || '').toLowerCase() === t; }); };
+  var retiros = tipoMov('retiro'), ingresos = tipoMov('ingreso'), ventas = {};
+  if (turno && turno.desde) contrasteArmar_(turno, crm, cfg, false, null).forEach(function (f) { if (f.estado === 'OK' || f.estado === 'REVISAR') ventas[normNombre_(f.nombre_crm)] = f; });
+  return Object.keys(grupos).filter(function (k) { return grupos[k].recs.length; }).map(function (k) {
+    var gr = grupos[k], u = esUnidades_(gr.recs[0]), tol = u ? 0 : Number(cfg.contraste_tol_g);
+    var f = { nombre_crm: gr.recs[0].nombre_crm || gr.recs[0].producto, recipientes: gr.recs.map(function (r) { return r.id; }).join(','),
+      producto: gr.recs.map(function (r) { return r.producto; }).join(' + '), unidad: u ? 'u' : 'g', fisico: r2(gr.v), hora: gr.h };
+    if (stock[k] === undefined) { f.stock_estado = 'NO_EN_CRM'; return f; }
+    f.stock_crm = r2(stock[k] + suma(crm.ventas, k, gr.h) + suma(retiros, k, gr.h) - suma(ingresos, k, gr.h));
+    if (gr.falta) { f.stock_estado = 'INCOMPLETO'; return f; }   // falta pesar otro envase del mismo producto
+    f.dif_stock = r2(f.fisico - f.stock_crm);
+    f.stock_estado = Math.abs(f.dif_stock) <= tol ? 'OK' : 'REVISAR';
+    var v = ventas[k];
+    if (v) { f.salida = v.salida; f.vendido_crm = v.vendido_crm; f.retiros_crm = v.retiros_crm; f.diferencia = v.diferencia; f.venta_estado = v.estado; }
+    return f;
+  });
+}
+
+/** La pantalla de pesaje lo pide antes de terminar un cierre. No guarda la comparación (eso lo hace el activador al terminar). */
+function accProcComparar_(d, u) {
+  var p = buscar_('Procedimientos', 'id', d.id);
+  if (!p) throw error_('Procedimiento no existe');
+  exigirSucursal_(u, p.sucursal_id);
+  if (!crmListo_()) return { disponible: false };
+  var filas;
+  try { filas = compararProc_(p); } catch (e) { Logger.log('Comparar ' + p.id + ': ' + e.message); return { disponible: false }; }
+  var dif = filas.filter(function (f) { return f.stock_estado === 'REVISAR' || f.venta_estado === 'REVISAR'; });
+  if (dif.length) auditar_(u.id, 'AVISO_CRM', p.id + ' · ' + dif.length + ' con diferencia: ' + dif.map(function (f) { return f.producto; }).join(', ').slice(0, 400));
+  return { disponible: true, comparados: filas.filter(function (f) { return f.stock_estado === 'OK' || f.stock_estado === 'REVISAR'; }).length,
+    sin_nombre: filas.filter(function (f) { return f.stock_estado === 'NO_EN_CRM'; }).length,
+    diferencias: dif.map(function (f) { var o = {}; ['producto', 'recipientes', 'unidad', 'fisico', 'stock_crm', 'dif_stock', 'stock_estado', 'salida', 'vendido_crm', 'retiros_crm', 'diferencia', 'venta_estado'].forEach(function (c) { o[c] = f[c] === undefined ? '' : f[c]; }); return o; }) };
+}
+
+/** Lo llama fotoStockCRM (cada 5 minutos): guarda la comparación de las aperturas y cierres terminados hoy que aún no la tienen. */
+function compararPendientes_(ahora) {
+  if (!crmListo_()) return;
+  if (PropertiesService.getScriptProperties().getProperty('ESQUEMA_VER') !== VERSION) migrarEsquema_();
+  var hoy = fechaOp_(ahora), hechas = {};
+  tablaUltimas_('ComparacionCRM', 3000).forEach(function (c) { hechas[c.procedimiento_id] = true; });
+  tablaUltimas_('Procedimientos', 500).filter(function (p) {
+    return p.estado !== 'EN_CURSO' && Number(p.pesados) > 0 && fechaTxt_(p.fecha_operacional) === hoy && !hechas[p.id];
+  }).slice(0, 4).forEach(function (p) {
+    try {
+      var filas = compararProc_(p), id = Utilities.getUuid();
+      if (!filas.length) return;
+      agregarVarias_('ComparacionCRM', filas.map(function (f) {
+        return Object.assign({ calculo_id: id, calculado: ahora, procedimiento_id: p.id, fecha: hoy, sucursal_id: p.sucursal_id, turno: p.turno, tipo: p.tipo }, f);
+      }));
+      Logger.log('Comparación ' + p.sucursal_id + ' ' + p.tipo + ' ' + p.turno + ': ' + filas.length + ' productos');
+    } catch (e) {
+      Logger.log('Comparación ' + p.id + ': ' + e.message);
+      var c = CacheService.getScriptCache();
+      if (!c.get('comp_err_' + p.id)) { c.put('comp_err_' + p.id, '1', 3600); auditar_('AUTOMATICO', 'COMPARACION_ERROR', p.id + ' · ' + e.message); }
+    }
+  });
+}
+
+function comparacionVigente_(filas) {
+  var ult = {};
+  filas.forEach(function (c) { ult[c.procedimiento_id] = c.calculo_id; });   // las filas van en orden: la última es la vigente
+  return filas.filter(function (c) { return ult[c.procedimiento_id] === c.calculo_id; }).map(function (c) { var o = limpiar_(c); o.fecha = fechaTxt_(c.fecha); return o; });
+}
+
 /** Último cálculo de cada día y sucursal (los anteriores quedan guardados en la hoja). */
 function contrasteVigente_(filas) {
   var ult = {};
@@ -1172,6 +1291,19 @@ function buscar_(nombre, col, valor) {
 
 function agregar_(nombre, obj) {
   hoja_(nombre).appendRow(ESQUEMA[nombre].map(function (c) { return obj[c] === undefined ? '' : obj[c]; }));
+}
+
+/** Agrega muchas filas en una sola escritura (bloquea la hoja lo mínimo). */
+function agregarVarias_(nombre, objs) {
+  if (!objs.length) return;
+  var cols = ESQUEMA[nombre], lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sh = hoja_(nombre), ini = sh.getLastRow() + 1, faltan = ini + objs.length - 1 - sh.getMaxRows();
+    if (faltan > 0) sh.insertRowsAfter(sh.getMaxRows(), faltan);
+    sh.getRange(ini, 1, objs.length, cols.length).setValues(objs.map(function (o) { return cols.map(function (c) { return o[c] === undefined ? '' : o[c]; }); }));
+    SpreadsheetApp.flush();
+  } finally { lock.releaseLock(); }
 }
 
 function actualizar_(nombre, fila, cambios) {

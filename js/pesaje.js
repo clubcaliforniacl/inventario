@@ -531,6 +531,37 @@ function resumenFaltan(faltan) {
   return partes_.join(' · ');
 }
 
+/* ================= Cierre contra ventas y stock online (0.13.0) ================= */
+const espera = ms => new Promise(ok => setTimeout(ok, ms));
+/** Espera que los pesajes lleguen al servidor y pide la comparación. null o disponible:false = no se pudo (nunca frena el cierre). */
+async function compararCrm() {
+  if (!navigator.onLine) return null;
+  enviarCola();
+  for (let i = 0; i < 40 && cola().length; i++) await espera(500);
+  if (cola().length) return null;
+  try { return await Promise.race([llamar('procedimiento_comparar', { id: st.proc.id }), espera(40000).then(() => null)]); }
+  catch (e) { return null; }
+}
+function avisoDiferencias(c, obs, finalizar) {
+  const n = c.diferencias.length;
+  const fila = d => {
+    const u = d.unidad === 'u', q = x => cant(Math.abs(Number(x)), u), l = [];
+    if (d.venta_estado === 'REVISAR') { const x = Number(d.diferencia);
+      l.push(`<b>Ventas:</b> salió ${cant(d.salida, u)}, vendido ${cant(d.vendido_crm, u)}${Number(d.retiros_crm) ? `, retirado ${cant(d.retiros_crm, u)}` : ''} → <b>${x > 0 ? `${q(x)} sin venta registrada` : `${q(x)} vendidos de más`}</b>`); }
+    if (d.stock_estado === 'REVISAR') { const x = Number(d.dif_stock);
+      l.push(`<b>Stock online:</b> dice ${cant(d.stock_crm, u)}, usted registró ${cant(d.fisico, u)} → <b>${x < 0 ? 'faltan' : 'sobran'} ${q(x)}</b>`); }
+    return `<div class="difcrm"><div class="row spread"><b>${esc(d.producto)}</b><button class="sec sm" data-rev="${esc(String(d.recipientes).split(',')[0])}">${u ? 'Volver a contar' : 'Volver a pesar'}</button></div>${l.map(x => `<span>${x}</span>`).join('')}</div>`;
+  };
+  const peso = d => Math.max(Math.abs(Number(d.diferencia) || 0), Math.abs(Number(d.dif_stock) || 0));
+  const v = ventana(`${n} ${n === 1 ? 'producto no cuadra' : 'productos no cuadran'}`, `
+    <p class="aviso warn" style="margin:0">El cierre aún no termina. Revise estos productos: puede ser una venta sin registrar, un retiro, o un error al pesar o contar.</p>
+    <div style="display:grid;gap:8px;max-height:46vh;overflow:auto">${c.diferencias.slice().sort((a, b) => peso(b) - peso(a)).map(fila).join('')}</div>
+    <label>Explicación (opcional)<textarea id="dObs" placeholder="ej: venta registrada después">${esc(obs)}</textarea></label>
+    <button class="big ok" id="dOk">Terminar con ${n === 1 ? 'esta diferencia' : 'estas diferencias'}</button>`);
+  v.el.querySelectorAll('[data-rev]').forEach(b => b.onclick = () => { st.obs = v.el.querySelector('#dObs').value.trim(); st.actual = b.dataset.rev; v.cerrar(); pintarActual(); pintarLista(); });
+  v.el.querySelector('#dOk').onclick = () => finalizar(v.el.querySelector('#dObs').value.trim() || obs, c);
+}
+
 /* ================= Término ================= */
 function terminar() {
   if (document.querySelector('.modal')) return;
@@ -546,7 +577,7 @@ function terminar() {
       <button class="ok" id="tEnt">Dejar los ${faltan.length} restantes para quien sigue</button></div>` : ''}
     ${faltan.length ? `<p class="aviso warn" style="margin:0">Faltan ${faltan.length}: ${resumenFaltan(faltan)}. Si nadie más los hará, indique el motivo en observaciones.</p>` : '<p class="aviso ok" style="margin:0">Todos los recipientes pesados ✔</p>'}
     ${al.length ? `<p class="mut" style="margin:0">Con alerta: ${al.map(p => esc((recs().find(r => r.id === p.recipiente_id) || {}).producto || p.recipiente_id)).join(', ')}</p>` : ''}
-    <label>Observaciones${faltan.length ? ' (obligatorio)' : ' (opcional)'}<textarea id="tObs" placeholder="ej: se repuso almendras a mitad de turno"></textarea></label>
+    <label>Observaciones${faltan.length ? ' (obligatorio)' : ' (opcional)'}<textarea id="tObs" placeholder="ej: se repuso almendras a mitad de turno">${esc(st.obs || '')}</textarea></label>
     <p class="mut" style="margin:0">Tiempo de esta sesión: ${min} min</p>
     <div class="row"><button class="big ok" id="tOk">Terminar procedimiento</button>${faltan.length ? '<button class="sec" data-cerrar>Seguir pesando</button>' : ''}</div>`);
   const tEnt = v.el.querySelector('#tEnt');
@@ -557,18 +588,30 @@ function terminar() {
     if (!(await confirmar('¿Sin movimiento?', `Se repetirá el último contenido de ${faltanConBase.length} productos. Use esto solo si no hubo ventas de ellos.`, { si: 'Sí, no se vendieron' }))) return terminar();
     sinMovimientoVarios(faltanConBase); terminar();
   };
-  v.el.querySelector('#tOk').onclick = () => {
-    const obs = v.el.querySelector('#tObs').value.trim();
+  v.el.querySelector('#tOk').onclick = async e => {
+    const obs = st.obs = v.el.querySelector('#tObs').value.trim();
     if (faltan.length && !obs) return aviso('Escriba por qué faltan recipientes', 'bad');
+    if (st.proc.tipo !== 'CIERRE') return finalizar(obs);
+    // Cierre: antes de terminar se compara con las ventas y el stock online. Si no se puede, el cierre sigue igual.
+    e.target.disabled = true; e.target.textContent = 'Comparando con ventas y stock online…';
+    const c = await compararCrm();
+    if (!v.el.isConnected) return;      // volvió a pesar mientras comparaba
+    if (c && c.disponible && c.diferencias.length) { v.el.remove(); return avisoDiferencias(c, obs, finalizar); }
+    finalizar(obs, c || { disponible: false });
+  };
+  const finalizar = (obs, c) => {
     encolar('procedimiento_terminar', { id: st.proc.id, observaciones: obs });
     localStorage.removeItem(K_ACTIVO);
     // Cierre completo seguido de una apertura: se ofrece el cambio de turno de inmediato (las dos presentes)
     const sec = (st.est && st.est.secuencia) || [], iC = sec.findIndex(s => s.tipo === st.proc.tipo && s.turno === st.proc.turno);
     const apSig = st.proc.tipo === 'CIERRE' && !faltan.length && iC >= 0 && sec[iC + 1] && sec[iC + 1].tipo === 'APERTURA' ? sec[iC + 1] : null;
-    v.el.remove();
-    st.vista = 'fin';
+    document.querySelectorAll('.modal').forEach(m => m.remove());
+    st.vista = 'fin'; st.obs = '';
     app.innerHTML = `<main><section class="card" style="display:grid;gap:14px;max-width:560px;margin:40px auto;text-align:center">
       <h1>✔ ${nombreProc(st.proc.tipo, st.proc.turno)} terminado</h1><p>${ps.length} de ${recs().length} recipientes · ${sm} sin movimiento · ${man} manuales · ${al.length} con alerta</p>
+      ${!c ? '' : !c.disponible ? '<p class="aviso warn" style="margin:0">No se pudo comparar con las ventas ahora. El cierre vale igual; administración lo verá en el panel.</p>'
+        : c.diferencias.length ? `<p class="aviso warn" style="margin:0">Terminado con ${c.diferencias.length} ${c.diferencias.length === 1 ? 'diferencia' : 'diferencias'} contra ventas o stock online. Administración las verá en el panel.</p>`
+        : c.comparados ? `<p class="aviso ok" style="margin:0">Cuadra con las ventas y el stock online ✔ (${c.comparados} productos)</p>` : ''}
       <p class="mut" id="finCola"></p>${apSig ? `<div class="aviso ok" style="margin:0;display:grid;gap:8px;text-align:left"><span><b>¿Cambio de turno con las dos presentes?</b> Si pesaron y contaron juntas y no hay ventas entre medio, aprueben ahora que la <b>${nombreProc(apSig.tipo, apSig.turno)}</b> sea igual a este cierre: no se pesa dos veces.</span>
         <button class="big ok" id="fTras" disabled>Aprobar ${nombreProc(apSig.tipo, apSig.turno)} igual a este cierre</button></div>` : ''}
       <button class="big" id="fSalir">Cerrar sesión</button><button class="sec" id="fVolver">Volver al inicio</button></section></main>`;

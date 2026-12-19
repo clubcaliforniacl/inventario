@@ -81,6 +81,10 @@ async function cargar() {
   $('#vista').innerHTML = '<p class="mut">Cargando datos…</p>';
   try {
     st.D = await llamar('panel_datos', { desde: st.f.desde, hasta: st.f.hasta, sucursal_id: st.f.suc });
+    const pi = st.D.piloto || {}, dia = f => f.split('-').reverse().join('-');
+    if (pi.recortado) { st.f.desde = pi.inicio; $('#fDes').value = pi.inicio; }
+    $('#avisoPiloto').innerHTML = pi.es ? `<p class="aviso warn" style="margin:0"><b>Prueba piloto.</b> Estos datos son anteriores al inicio oficial (${dia(pi.inicio)}) y no se suman a las estadísticas.</p>`
+      : pi.recortado ? `<p class="aviso" style="margin:0">Se muestra desde el inicio oficial (${dia(pi.inicio)}). Para ver la prueba piloto, elija fechas anteriores a ese día.</p>` : '';
     pintarFiltros(); pintar();
   } catch (e) {
     if (e.codigo === 'SESION' || e.codigo === 'PIN') { aviso('La sesión expiró', 'warn'); setTimeout(() => location.reload(), 1000); return; }
@@ -103,7 +107,7 @@ function render() {
       </div>
       <nav class="tabs">${TABS.map(([k, t]) => `<button data-t="${k}" class="${k === st.tab ? 'on' : ''}">${t}</button>`).join('')}</nav>
     </section>
-    <section class="card" id="vista"></section></main>`;
+    <div id="avisoPiloto"></div><section class="card" id="vista"></section></main>`;
   $('#fDes').onchange = e => { st.f.desde = e.target.value; cargar(); };
   $('#fHas').onchange = e => { st.f.hasta = e.target.value; cargar(); };
   $('#fSuc').onchange = e => { st.f.suc = e.target.value; st.f.rec = ''; cargar(); };
@@ -162,13 +166,24 @@ function vInventarios(v) {
   const ingDe = id => ingresos.filter(m => m.recipiente_id === id).reduce((s, m) => s + Number(m.cantidad), 0);
   const prods = D.recipientes.filter(r => r.sucursal_id === suc && (r.activo || colsP.some(c => c.p && pes[c.p.id + '|' + r.id])) && okMed(r.id) && (!st.f.rec || r.id === st.f.rec))
     .sort((a, b) => (CC.esU(a) - CC.esU(b)) || Number(a.orden) - Number(b.orden));
+  // Stock online (CRM) a la hora del pesaje; la diferencia se calcula con el valor vigente (incluye correcciones)
+  const comp = {};
+  (D.comparaciones || []).filter(x => x.sucursal_id === suc && x.fecha === dia && x.stock_crm !== '').forEach(x => String(x.recipientes).split(',').forEach(id => { comp[x.procedimiento_id + '|' + id] = x; }));
+  const online = (c, r) => {
+    const x = c.p && comp[c.p.id + '|' + r.id]; if (!x) return null;
+    const ids = String(x.recipientes).split(','), ps = ids.map(id => pes[c.p.id + '|' + id]);
+    const dif = x.stock_estado === 'INCOMPLETO' || ps.some(p => !p) ? null : Math.round((ps.reduce((s, p) => s + Number(p.neto_g), 0) - Number(x.stock_crm)) * 100) / 100;
+    return { n: Number(x.stock_crm), dif, suma: ids.length > 1 ? x.producto : '', mal: dif !== null && Math.abs(dif) > (CC.esU(r) ? 0 : Number((D.config || {}).contraste_tol_g ?? 2)) };
+  };
+  const lineaCrm = (c, r) => { const o = online(c, r); if (!o) return '';
+    return `<span class="crm-l ${o.mal ? 'dif' : ''}" title="${esc('Stock online (CRM) a la hora del pesaje' + (o.suma ? ' · suma de ' + o.suma : ''))}">CRM ${cant(o.n, CC.esU(r))}${o.suma ? ' Σ' : ''}${o.mal ? ` (${CC.esU(r) ? (o.dif > 0 ? '+' : '') + o.dif : signo(o.dif)})` : o.dif === null ? '' : ' ✔'}</span>`; };
   const celda = (c, r) => {
     const x = c.p && pes[c.p.id + '|' + r.id];
     if (!x) return { html: c.p ? '<span class="mut">—</span>' : '', v: '' };
     const marcas = (x.metodo === 'MANUAL' ? ' <span title="Escrito a mano" class="mut">✎</span>' : '') + (corregido.has(c.p.id + '|' + r.id) ? ' <span title="Corregido" class="mut">↺</span>' : '')
       + (x.metodo === 'TRASPASO' || x.metodo === 'SIN_MOVIMIENTO' ? ' <span title="Copiado sin pesar (traspaso o sin movimiento)" class="mut">⇄</span>' : '');
     const txt = cant(x.neto_g, CC.esU(r));
-    return { html: (x.alerta ? `<span class="st warn" title="${esc(x.alerta.split(',').map(a => ALERTA_TXT[a] || a).join(', '))}">${txt}</span>` : txt) + marcas, v: Number(x.neto_g) };
+    return { html: (x.alerta ? `<span class="st warn" title="${esc(x.alerta.split(',').map(a => ALERTA_TXT[a] || a).join(', '))}">${txt}</span>` : txt) + marcas + lineaCrm(c, r), v: Number(x.neto_g) };
   };
   /** Salida = primera apertura + ingresos entre medio − último cierre (del día, o de un turno). */
   const salida = (r, turno) => {
@@ -183,13 +198,15 @@ function vInventarios(v) {
     const [cl, ic] = EST[c.p.estado] || ['', '']; const quien = [nomT(c.p.trabajadora_id)].concat(otros(c.p).map(nomT)).join(', ');
     return `${proc(c.tipo, c.turno)} <span class="st ${cl}" style="padding:0 5px"><i>${ic}</i></span><br><span class="mut" style="font-weight:400">${esc(quien)} · ${hora(c.p.fin || c.p.inicio)}</span>`; };
   const cols = [{ h: 'Producto', v: r => `<b>${esc(r.producto)}</b>`, csv: r => r.producto }]
-    .concat(colsP.map(c => ({ h: proc(c.tipo, c.turno), hh: cabeza(c), num: 1, v: r => celda(c, r).html, csv: r => celda(c, r).v })))
+    .concat(colsP.flatMap(c => [{ h: proc(c.tipo, c.turno), hh: cabeza(c), num: 1, v: r => celda(c, r).html, csv: r => celda(c, r).v },
+      { h: 'Stock CRM ' + proc(c.tipo, c.turno), soloCsv: 1, csv: r => (online(c, r) || {}).n ?? '' }]))
     .concat([{ h: 'Ingresos', num: 1, v: r => ingDe(r.id) ? `<b>+${cant(ingDe(r.id), CC.esU(r))}</b>` : '', csv: r => ingDe(r.id) || '' }])
     .concat(dosTurnos ? ['AM', 'PM'].map(t => ({ h: 'Salió ' + t, hh: `Salió ${t}<br><span class="mut" style="font-weight:400">turno</span>`, num: 1,
       v: r => { const s = salida(r, t); return s === null ? '' : cant(s, CC.esU(r)); }, csv: r => salida(r, t) ?? '' })) : [])
     .concat([{ h: 'Salió en el día', num: 1, v: r => { const s = salida(r); return s === null ? '' : `<b>${cant(s, CC.esU(r))}</b>`; }, csv: r => salida(r) ?? '' }]);
-  const tablaInv = rows => `<div class="scroll"><table class="inv"><thead><tr>${cols.map(c => `<th class="${c.num ? 'num' : ''}">${c.hh || esc(c.h)}</th>`).join('')}</tr></thead>
-    <tbody>${rows.map(r => `<tr>${cols.map(c => `<td class="${c.num ? 'num' : ''}">${c.v(r) ?? ''}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="mut">Sin productos.</td></tr>`}</tbody></table></div>`;
+  const vis = cols.filter(c => !c.soloCsv);
+  const tablaInv = rows => `<div class="scroll"><table class="inv"><thead><tr>${vis.map(c => `<th class="${c.num ? 'num' : ''}">${c.hh || esc(c.h)}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${vis.map(c => `<td class="${c.num ? 'num' : ''}">${c.v(r) ?? ''}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${vis.length}" class="mut">Sin productos.</td></tr>`}</tbody></table></div>`;
   const pesan = prods.filter(r => !CC.esU(r)), unid = prods.filter(r => CC.esU(r));
   // Lista general de ingresos del período
   const ingPer = reposVigentes().filter(m => m.sucursal_id === suc && okMed(m.recipiente_id) && (!st.f.rec || m.recipiente_id === st.f.rec)).sort((a, b) => String(b.fecha_hora).localeCompare(String(a.fecha_hora)));
@@ -206,7 +223,7 @@ function vInventarios(v) {
       <span class="mut">${esc(nomS(suc))}</span></div>
     ${pesan.length ? `<h3 class="inv-h">Se pesan <span class="mut">(gramos de producto, sin envase)</span></h3>${tablaInv(pesan)}` : ''}
     ${unid.length ? `<h3 class="inv-h">Por unidades</h3>${tablaInv(unid)}` : ''}
-    <p class="mut" style="font-size:13px">✎ escrito a mano · ↺ corregido · ⇄ copiado sin pesar (traspaso o sin movimiento) · <span class="st warn">amarillo</span> con alerta. Salió = apertura + ingresos − cierre (del turno, o del día: primera apertura y último cierre).</p>
+    <p class="mut" style="font-size:13px">✎ escrito a mano · ↺ corregido · ⇄ copiado sin pesar (traspaso o sin movimiento) · <span class="st warn">amarillo</span> con alerta. Salió = apertura + ingresos − cierre (del turno, o del día: primera apertura y último cierre).<br><b>CRM</b> = stock online de la sucursal a la hora de ese pesaje; entre paréntesis, lo registrado menos el CRM (✔ cuadra · Σ suma de varios envases). Aparece unos 5 minutos después de terminar cada apertura o cierre. Si falta, el producto no se llama igual en el CRM: use Ventas CRM → Revisar nombres.</p>
     <h3 class="inv-h" style="margin-top:22px">Ingresos del período <span class="mut">(${esc(st.f.desde)} a ${esc(st.f.hasta)} · ${ingPer.length})</span></h3>
     ${tabla(colsIng.filter(c => c.v), ingPer)}`;
   const ir = f => { st.f.dia = f; pintar(); };

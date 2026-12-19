@@ -127,3 +127,7 @@ table.inv td:first-child,table.inv th:first-child{position:sticky;left:0;backgro
 table.inv tbody tr:nth-child(even) td{background:#f7f8fa}
 .inv-h{margin:14px 0 6px;font-size:16px}
 td.num{white-space:nowrap}
+/* Diferencias con el CRM (0.13.0) */
+.difcrm{display:grid;gap:4px;border:1px solid #e3e5ea;border-radius:12px;padding:10px 12px;font-size:15px}
+.crm-l{display:block;font-size:12px;font-weight:400;color:var(--mut);white-space:nowrap}
+.crm-l.dif{color:#7a4a00;font-weight:600}
