@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.13.1';
+var VERSION = '0.14.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -71,6 +71,9 @@ var CONFIG_INICIAL = {
  * pero el panel no lo mezcla con lo oficial y la primera apertura oficial no se compara con el último cierre del piloto.
  */
 var INICIO_OFICIAL = '2026-12-20';
+
+/** 0.14.0: únicos usuarios (id en Trabajadoras) que ven "Vendido en este turno". No basta el rol ADMIN. */
+var VENTAS_TURNO_USUARIOS = ['TD602D5'];
 
 /** Último pesaje sin los datos del piloto (desde el inicio oficial en adelante). No modifica la hoja. */
 function sinPiloto_(x) {
@@ -218,6 +221,7 @@ var ACCIONES = {
   // 0.12.0: contraste con el CRM. SIN_BLOQUEO: consultan el CRM fuera del bloqueo para no detener a las vendedoras.
   contraste_calcular: ['ADMIN', accContrasteCalcular_, 'SIN_BLOQUEO'],
   crm_nombres: ['ADMIN', accCrmNombres_, 'SIN_BLOQUEO'],
+  ventas_turno: ['ADMIN', accVentasTurno_, 'SIN_BLOQUEO'],   // 0.14.0: además exige estar en VENTAS_TURNO_USUARIOS
   procedimiento_comparar: ['USUARIO', accProcComparar_, 'SIN_BLOQUEO']   // 0.13.0: aviso a la vendedora antes de terminar el cierre
 };
 
@@ -257,7 +261,8 @@ function accCatalogo_() {
     turnos: tabla_('Turnos'),
     trabajadoras: tabla_('Trabajadoras').filter(function (t) { return verdad_(t.activa); })
       .map(function (t) { return { id: t.id, nombre: t.nombre, sucursales: lista_(t.sucursales), rol: t.rol }; }),
-    config: config_()
+    config: config_(),
+    ventas_turno: VENTAS_TURNO_USUARIOS
   };
 }
 
@@ -1131,6 +1136,70 @@ function accContrasteCalcular_(d, u) {
 /* ---------- Apertura / cierre contra el stock online y las ventas (0.13.0) ---------- */
 
 function crmListo_() { return typeof crmLeer_ === 'function' && !!PropertiesService.getScriptProperties().getProperty('CRM_REFRESH_TOKEN'); }
+
+/**
+ * Lo vendido en el CRM durante un turno de hoy, por producto, desde el pesaje de su apertura (solo lectura, no guarda nada).
+ *  - esperado: apertura + reposiciones − vendido − retiros, hasta ahora.
+ *  - registrado / dif: si ya se pesó en el cierre, contra lo esperado a la hora de ese pesaje.
+ * Sin ninguna apertura hoy: muestra lo vendido en el día, sin esperado.
+ */
+function accVentasTurno_(d, u) {
+  if (VENTAS_TURNO_USUARIOS.indexOf(u.id) < 0) throw error_('Su usuario no tiene acceso a esta lista', 'PERMISO');
+  exigirSucursal_(u, d.sucursal_id);
+  if (!crmListo_()) return { disponible: false };
+  var r2 = function (n) { return Math.round(n * 100) / 100; };
+  var ahora = new Date(), hoy = fechaOp_(ahora), cfg = config_(), datos = datosDia_(hoy, d.sucursal_id);
+  var aps = Object.keys(datos.procs).map(function (id) { return datos.procs[id]; }).filter(function (p) { return p.tipo === 'APERTURA'; })
+    .sort(function (x, y) { return new Date(x.inicio) - new Date(y.inicio); });
+  var turnos = [];
+  aps.forEach(function (p) { if (turnos.indexOf(p.turno) < 0) turnos.push(p.turno); });
+  var turno = turnos.indexOf(d.turno) >= 0 ? d.turno : turnos[turnos.length - 1] || '';
+  var h = iso_(ahora).slice(11).split(':').map(Number);
+  var desde = new Date(ahora.getTime() - (h[0] * 3600 + h[1] * 60 + h[2]) * 1000), hasta = ahora;
+  if (turno) {
+    desde = new Date(aps.filter(function (p) { return p.turno === turno; })[0].inicio);
+    var sig = aps.filter(function (p) { return p.turno === turnos[turnos.indexOf(turno) + 1]; })[0];
+    if (sig) hasta = new Date(sig.inicio);
+  }
+  var items = turno ? inventarioDia_(datos, turno).items : datos.recs.filter(function (r) { return verdad_(r.activo); }).map(function (r) { return { rec: r, ini: null, fin: null }; });
+  var grupos = {};
+  items.forEach(function (it) {
+    var k = claveCrm_(it.rec); (grupos[k] = grupos[k] || []).push(it);
+    if (it.ini && it.ini.h < desde) desde = it.ini.h;
+  });
+  var crm = crmLeer_(d.sucursal_id, desde, hasta, { hastaDatos: hasta });
+  var claves = {};
+  crm.ventas.forEach(function (x) { var k = normNombre_(x.producto); if (k && !claves[k]) claves[k] = x.producto; });
+  var suma = function (xs, k, a, b) { return xs.reduce(function (s, x) { var f = new Date(x.fecha); return normNombre_(x.producto) === k && f > a && f <= b ? s + Number(x.cantidad) : s; }, 0); };
+  var filas = Object.keys(claves).map(function (k) {
+    var its = grupos[k] || [], con = its.filter(function (it) { return it.ini; });
+    var ini = con.length && con.length === its.length;   // todos los envases del producto tienen apertura
+    var a = con.length ? con.reduce(function (m, it) { return it.ini.h > m ? it.ini.h : m; }, con[0].ini.h) : new Date(desde.getTime() - 1);
+    var vs = crm.ventas.filter(function (x) { var f = new Date(x.fecha); return normNombre_(x.producto) === k && f > a && f <= hasta; });
+    if (!vs.length) return null;
+    var horas = {}; vs.forEach(function (x) { horas[new Date(x.fecha).getTime()] = true; });
+    var un = its.length && esUnidades_(its[0].rec);
+    var f = { producto: its.length ? its.map(function (it) { return it.rec.producto; }).join(' + ') : claves[k], recipientes: its.map(function (it) { return it.rec.id; }),
+      unidad: !its.length ? '' : un ? 'u' : 'g', vendido: r2(suma(crm.ventas, k, a, hasta)), ventas: Object.keys(horas).length,
+      ultima: iso_(new Date(Math.max.apply(null, Object.keys(horas).map(Number)))) };
+    if (!ini) return f;
+    var espera = function (b) {
+      return its.reduce(function (s, it) { return s + it.ini.v + datos.repos.reduce(function (z, m) { var t = new Date(m.fecha_hora); return m.recipiente_id === it.rec.id && t > it.ini.h && t <= b ? z + Number(m.cantidad) : z; }, 0); }, 0)
+        - suma(crm.ventas, k, a, b) - suma(crm.retiros, k, a, b);
+    };
+    f.esperado = r2(espera(hasta));
+    if (its.every(function (it) { return it.fin; })) {
+      var hf = its.reduce(function (m, it) { return it.fin.h > m ? it.fin.h : m; }, its[0].fin.h), lim = its.reduce(function (m, it) { return it.fin.lim > m ? it.fin.lim : m; }, its[0].fin.lim);
+      var tol = un ? 0 : Number(cfg.contraste_tol_g), fis = its.reduce(function (s, it) { return s + it.fin.v; }, 0);
+      var falta = r2(espera(hf) - fis);
+      f.registrado = r2(fis);
+      f.dif = r2(ventasTarde_(crm.ventas, k, hf, lim, falta, tol) - falta);
+      f.cuadra = Math.abs(f.dif) <= tol;
+    }
+    return f;
+  }).filter(Boolean).sort(function (x, y) { return x.ultima < y.ultima ? 1 : -1; });
+  return { disponible: true, turno: turno, turnos: turnos, desde: iso_(desde), hasta: iso_(hasta), abierto: hasta === ahora, filas: filas };
+}
 
 /**
  * Compara un procedimiento con el CRM, producto por producto.

@@ -130,8 +130,10 @@ async function pantallaInicio() {
       ${sig >= 0 ? `<button class="big" id="btnSig">${sec[sig].estado === 'EN_CURSO' ? 'Continuar' : 'Comenzar'} ${nombreProc(sec[sig].tipo, sec[sig].turno)}</button>` : sec.length ? '<p class="aviso ok">Todos los procedimientos de hoy están hechos ✔</p>' : ''}
       ${st.est.recipientes.length ? '' : '<p class="aviso warn">Esta sucursal no tiene recipientes registrados. Administración debe crearlos en "Recipientes y taras".</p>'}
     </section>
+    ${veVentas() ? '<button class="sec" id="btnVend" style="justify-self:center">Vendido en este turno</button>' : ''}
     <p class="mut" style="text-align:center"><a href="recipientes.html">Recipientes y taras</a>${st.user.rol === 'ADMIN' ? ' · <a href="panel.html">Panel administrativo</a>' : ''}</p>
     <p class="mut" style="text-align:center;font-size:12px">Página ${CC.PAG_VER} · servidor ${esc((CC.catalogo && CC.catalogo.version) || '—')}</p></main>`;
+  if ($('#btnVend')) $('#btnVend').onclick = () => verVendido();
   const b = $('#btnSig'); if (b) b.onclick = () => comenzar(sec[sig]);
   // Traspaso de turno: la apertura siguiente puede copiar el cierre recién terminado
   const ant = sig > 0 ? sec[sig - 1] : null;
@@ -204,6 +206,7 @@ const pendientes = () => recs().filter(r => !st.pesados[r.id]);
 const partes = () => ({ p: recs().filter(r => !esU(r)), u: recs().filter(esU) });
 function siguiente(desde) {
   const l = recs(), i0 = l.findIndex(r => r.id === desde);
+  const v = l.find(r => !st.pesados[r.id] && esVendido(r.id)); if (v) return v.id;   // revisando lo vendido: eso va primero
   for (let k = 1; k <= l.length; k++) { const r = l[(i0 + k) % l.length]; if (!st.pesados[r.id]) return r.id; }
   return null;
 }
@@ -262,12 +265,13 @@ function irPesaje() {
   app.innerHTML = `<main>
     <div class="card row spread"><div><h2>${nombreProc(st.proc.tipo, st.proc.turno)}</h2><p class="mut" style="margin:0" id="prog"></p></div>
       <div style="flex:1;min-width:160px;max-width:420px"><div class="barra"><i id="barra"></i></div></div>
-      <button class="sec" id="btnFin">Terminar…</button></div>
+      ${veVentas() ? '<button class="sec" id="btnVend">Vendido en este turno</button>' : ''}<button class="sec" id="btnFin">Terminar…</button></div>
     <div class="pesaje">
       <aside class="card"><h3 style="margin-bottom:8px">Productos</h3><div class="lista" id="lista"></div></aside>
       <section class="card actual" style="display:grid;gap:14px" id="actual"></section>
     </div></main>`;
   $('#btnFin').onclick = terminar;
+  if ($('#btnVend')) $('#btnVend').onclick = () => verVendido(st.proc.turno);
   $('#lista').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { st.actual = b.dataset.id; pintarActual(); pintarLista(); } };
   pintarLista(); pintarActual();
 }
@@ -282,7 +286,7 @@ function pintarLista() {
     if (dos && esU(r) !== parte) { parte = esU(r); cat = null; cab = `<h3 class="parte">${parte ? '2 · Contar unidades' : '1 · Pesar con balanza'}</h3>`; }
     cab += (r.categoria || '') !== cat ? (cat = r.categoria || '', cat ? `<h4 style="margin:10px 0 2px;font-size:13px;color:var(--mut)">${esc(cat)}</h4>` : '') : '';
     return cab + `<button data-id="${esc(r.id)}" class="${r.id === st.actual ? 'act' : ''} ${p ? (p.alerta ? 'al' : 'ok') : ''}">
-      <span class="ic">${p ? (p.alerta ? '!' : p.metodo === 'SIN_MOVIMIENTO' ? '=' : '✔') : ''}</span><span><b>${esc(r.producto)}</b> <span class="mut" style="font-size:12px">${esc(r.id)}</span></span><small>${p ? cant(p.neto_g, esU(r), 1) : esU(r) ? 'contar' : ''}</small></button>`;
+      <span class="ic">${p ? (p.alerta ? '!' : p.metodo === 'SIN_MOVIMIENTO' ? '=' : '✔') : ''}</span><span><b>${esc(r.producto)}</b> <span class="mut" style="font-size:12px">${esc(r.id)}${esVendido(r.id) ? ' · <b>vendido</b>' : ''}</span></span><small>${p ? cant(p.neto_g, esU(r), 1) : esU(r) ? 'contar' : ''}</small></button>`;
   }).join('');
   const n = recs().length - pendientes().length, P = partes(), hechos = l => l.filter(r => st.pesados[r.id]).length;
   $('#prog').textContent = P.u.length ? `1) Pesados ${hechos(P.p)} de ${P.p.length} · 2) Contados ${hechos(P.u)} de ${P.u.length}` : `${n} de ${recs().length} registrados`;
@@ -421,7 +425,8 @@ function registrar(r, d, corr) {
   else aviso(`${r.producto} · ${cant(calc.neto, esU(r))} ✔`, 'ok', 1800);
   st.actual = siguiente(r.id) || r.id;
   pintarActual(); pintarLista();
-  if (!pendientes().length) setTimeout(terminar, 600);
+  if (!pendientes().length) return setTimeout(terminar, 600);
+  if (esVendido(r.id) && !pendientes().some(x => esVendido(x.id))) { aviso('✔ Todo lo vendido está registrado. El resto: siga pesando o márquelo sin movimiento.', 'ok', 6000); setTimeout(terminar, 600); }
 }
 
 /** "Sin movimiento": el producto no se vendió desde el último pesaje; se repite su contenido (el servidor lo recalcula). */
@@ -531,6 +536,47 @@ function resumenFaltan(faltan) {
   return partes_.join(' · ');
 }
 
+/* ================= Vendido en este turno (0.14.0) =================
+   Solo para los usuarios que indica el servidor (VENTAS_TURNO_USUARIOS), que además lo valida. */
+const veVentas = () => !!st.user && ((CC.catalogo && CC.catalogo.ventas_turno) || []).includes(st.user.id);
+const esVendido = id => !!(st.vend && st.proc && st.vend.proc === st.proc.id && st.vend.ids.includes(id));
+const marcarVendidos = c => { st.vend = { proc: st.proc.id, ids: c.filas.flatMap(f => f.recipientes) }; };
+async function pedirVendido(turno) {
+  try { const c = await Promise.race([llamar('ventas_turno', { sucursal_id: st.suc, turno: turno || '' }), espera(40000).then(() => null)]); return c && c.disponible ? c : null; }
+  catch (e) { return null; }
+}
+async function verVendido(turno) {
+  const v = ventana('Vendido en este turno', '<div data-c style="display:grid;gap:12px"></div>'), C = v.el.querySelector('[data-c]');
+  const cargar = async t => {
+    C.innerHTML = '<p class="mut" style="margin:0">Leyendo ventas del CRM…</p>';
+    const c = await pedirVendido(t);
+    if (!v.el.isConnected) return;
+    if (!c) { C.innerHTML = '<p class="aviso warn" style="margin:0">No se pudieron leer las ventas del CRM ahora.</p><button class="sec" data-re>Intentar de nuevo</button>'; C.querySelector('[data-re]').onclick = () => cargar(t); return; }
+    const pesando = st.vista === 'pesaje' && st.proc, cierre = pesando && st.proc.tipo === 'CIERRE' && st.proc.turno === c.turno;
+    const q = (f, n) => f.unidad ? cant(n, f.unidad === 'u') : g(n);
+    const fila = f => {
+      const u = f.unidad === 'u', d = Number(f.dif);
+      const est = f.registrado === undefined ? '' : `<span class="${f.cuadra ? '' : 'crm-l dif'}" style="font-size:14px">Registrado al cierre: <b>${q(f, f.registrado)}</b> ${f.cuadra ? '✔ cuadra' : `→ ${d < 0 ? 'faltan' : 'sobran'} ${q(f, Math.abs(d))}`}</span>`;
+      const id = f.recipientes.find(i => !st.pesados[i]) || f.recipientes[0];
+      return `<div class="difcrm"><div class="row spread"><b>${esc(f.producto)}</b>${pesando && id && recs().some(r => r.id === id) ? `<button class="sec sm" data-ir="${esc(id)}">${u ? 'Contar' : 'Pesar'}</button>` : ''}</div>
+        <span>Vendido <b>${q(f, f.vendido)}</b> · ${f.ventas} ${f.ventas === 1 ? 'venta' : 'ventas'} · última ${fecha(f.ultima).slice(-5)}</span>
+        ${f.esperado === undefined ? `<span class="mut">${f.unidad ? (c.turno ? 'Sin apertura registrada: no se puede calcular cuánto debería quedar' : '') : 'No está en el inventario con ese nombre'}</span>` : `<span>Debería quedar: <b>${q(f, f.esperado)}</b></span>`}${est}</div>`;
+    };
+    const nomT = { AM: 'Turno AM', PM: 'Turno PM', UNICO: 'Turno de hoy' };
+    C.innerHTML = `${c.turnos.length > 1 ? `<div class="row" style="gap:6px">${c.turnos.map(x => `<button class="sm ${x === c.turno ? '' : 'sec'}" data-tu="${x}">${nomT[x] || x}</button>`).join('')}</div>` : ''}
+      <p class="mut" style="margin:0">${c.turno ? `<b>${nomT[c.turno] || c.turno}</b> · desde la apertura (${fecha(c.desde).slice(-5)}) hasta ${c.abierto ? 'ahora' : 'la apertura siguiente'} (${fecha(c.hasta).slice(-5)})` : 'Todavía no hay apertura hoy: se muestra lo vendido en el día'} · ${c.filas.length} ${c.filas.length === 1 ? 'producto' : 'productos'}</p>
+      <div style="display:grid;gap:8px;max-height:48vh;overflow:auto">${c.filas.map(fila).join('') || '<p class="aviso" style="margin:0">Aún no hay ventas registradas en el CRM.</p>'}</div>
+      <p class="mut" style="margin:0;font-size:13px">Solo incluye ventas registradas en el CRM. Si algo salió sin registrarse, no aparece aquí: para detectarlo hay que pesar y contar todo.</p>
+      <div class="row">${cierre && c.filas.some(f => f.recipientes.some(i => !st.pesados[i])) ? '<button class="ok" data-pri>Revisar primero lo vendido</button>' : ''}<button class="sec" data-act>Actualizar</button></div>`;
+    C.querySelectorAll('[data-tu]').forEach(b => b.onclick = () => cargar(b.dataset.tu));
+    C.querySelector('[data-act]').onclick = () => cargar(c.turno);
+    C.querySelectorAll('[data-ir]').forEach(b => b.onclick = () => { st.actual = b.dataset.ir; v.cerrar(); pintarActual(); pintarLista(); });
+    const pri = C.querySelector('[data-pri]');
+    if (pri) pri.onclick = () => { marcarVendidos(c); st.actual = siguiente(st.actual) || st.actual; v.cerrar(); pintarActual(); pintarLista(); };
+  };
+  cargar(turno);
+}
+
 /* ================= Cierre contra ventas y stock online (0.13.0) ================= */
 const espera = ms => new Promise(ok => setTimeout(ok, ms));
 /** Espera que los pesajes lleguen al servidor y pide la comparación. null o disponible:false = no se pudo (nunca frena el cierre). */
@@ -597,7 +643,17 @@ function terminar() {
   if (tSM) tSM.onclick = async () => {
     v.el.remove();
     if (!(await confirmar('¿Sin movimiento?', `Se repetirá el último contenido de ${faltanConBase.length} productos. Use esto solo si no hubo ventas de ellos.`, { si: 'Sí, no se vendieron' }))) return terminar();
-    sinMovimientoVarios(faltanConBase); terminar();
+    let sinVenta = faltanConBase;
+    if (veVentas() && st.proc.tipo === 'CIERRE') {   // lo que aparece vendido en el CRM no se marca: hay que pesarlo
+      aviso('Revisando las ventas del CRM…', 'info', 2500);
+      const c = await pedirVendido(st.proc.turno);
+      if (c) marcarVendidos(c); else aviso('No se pudieron revisar las ventas: se marcan todos los que eligió', 'warn', 5000);
+      sinVenta = faltanConBase.filter(r => !esVendido(r.id));
+    }
+    if (sinVenta.length) sinMovimientoVarios(sinVenta);
+    const quedan = pendientes().filter(r => esVendido(r.id));
+    if (quedan.length) { aviso(`${quedan.length} con ventas en el CRM no se marcaron: péselos o cuéntelos`, 'warn', 7000); st.actual = quedan[0].id; pintarActual(); pintarLista(); return; }
+    terminar();
   };
   v.el.querySelector('#tOk').onclick = async e => {
     const obs = st.obs = v.el.querySelector('#tObs').value.trim();
