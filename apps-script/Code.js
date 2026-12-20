@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.17.0';
+var VERSION = '0.17.1';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -136,6 +136,16 @@ function setup() {
   }
   Logger.log(msg);
   return msg;
+}
+
+/** 0.17.1: si el administrador general olvida su PIN. Solo se ejecuta desde este editor; el PIN nuevo queda en el registro. */
+function nuevoPinAdministradorGeneral() {
+  var t = buscar_('Trabajadoras', 'id', CAJA_USUARIOS[0]);
+  if (!t) throw new Error('No existe el usuario ' + CAJA_USUARIOS[0]);
+  var pin = String(Math.floor(1000 + Math.random() * 9000));
+  actualizar_('Trabajadoras', t._fila, { pin_hash: hashPin_(t.id, pin) });
+  auditar_(t.id, 'PIN_RECUPERADO', t.id);
+  Logger.log('PIN nuevo de ' + t.nombre + ': ' + pin + ' (cámbielo en Recipientes > Mi PIN)');
 }
 
 /** Agrega al encabezado las columnas nuevas (siempre al final). No toca los datos. */
@@ -418,6 +428,8 @@ function accTrabajadoraGuardar_(d, u) {
   if (d.id) {
     var t = buscar_('Trabajadoras', 'id', d.id);
     if (!t) throw error_('No existe');
+    // 0.17.1: quien ve el efectivo solo se edita a sí mismo; si no, otro ADMIN podría cambiarle el PIN y entrar como él
+    if (d.id !== u.id && CAJA_USUARIOS.indexOf(d.id) >= 0) throw error_('Este usuario está protegido: solo puede cambiarlo su dueño', 'PERMISO');
     var c = {};
     if (nombre) c.nombre = nombre;
     if (sucs) c.sucursales = sucs;
