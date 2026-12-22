@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.19.0';
+var VERSION = '0.19.3';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
