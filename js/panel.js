@@ -840,7 +840,7 @@ function vResumen(v) {
 function armarImpresion(titulo, cuerpo, R) {
   let z = $('#impresion'); if (!z) { z = document.createElement('div'); z.id = 'impresion'; document.body.appendChild(z); }
   const quien = R.desde === R.hasta ? R.responsables.map(p => `${proc(p.tipo, p.turno)}: ${esc(p.nombre)}${p.estado === 'INCOMPLETO' ? ' (incompleto)' : p.estado === 'EN_CURSO' ? ' (en curso)' : ''}`).join(' · ') : `${R.dias.length} ${R.dias.length === 1 ? 'día' : 'días'} con registros`;
-  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.18.0" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
+  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.18.1" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
   return z.querySelector('img');
 }
 function vCaja(v) {

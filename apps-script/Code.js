@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.18.0';
+var VERSION = '0.18.1';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -510,7 +510,7 @@ function accProcEstado_(d, u) {
   var ult = {}; tabla_('Ultimos').forEach(function (x) { var y = sinPiloto_(x); if (y) ult[x.recipiente_id] = limpiar_(y); });
   var res = { fecha: fecha, secuencia: secuencia, recipientes: recs, ultimos: ult, config: config_(),
     reposiciones: reposiciones_(d.sucursal_id).map(function (m) { return { recipiente_id: m.recipiente_id, fecha_hora: iso_(new Date(m.fecha_hora)), cantidad: Number(m.cantidad) }; }) };
-  if (d.procedimiento_id) { res.proc_existe = procs.some(function (p) { return p.id === d.procedimiento_id; }) || !!buscar_('Procedimientos', 'id', d.procedimiento_id); res.pesajes = pesajesVigentes_(d.procedimiento_id).map(limpiar_); }
+  if (d.procedimiento_id) { var pe = procs.filter(function (p) { return p.id === d.procedimiento_id; })[0] || buscar_('Procedimientos', 'id', d.procedimiento_id); res.proc_existe = !!pe; res.proc_estado = pe ? pe.estado : ''; res.pesajes = pesajesVigentes_(d.procedimiento_id).map(limpiar_); }
   return res;
 }
 
@@ -578,6 +578,11 @@ function accPesajesGuardar_(d, u) {
     if (proc.estado !== 'EN_CURSO' && !(p.reemplaza_id && u.rol === 'ADMIN')) throw error_('El procedimiento ya terminó');
     var r = recs[p.recipiente_id];
     if (!r || r.sucursal_id !== proc.sucursal_id) throw error_('Recipiente no corresponde a la sucursal');
+    if (p.reemplaza_id && existentes[p.reemplaza_id] && existentes[p.reemplaza_id].procedimiento_id !== proc.id && !p.admin_correccion) {
+      // 0.18.1: la tablet arrastró lo pesado en el procedimiento anterior; no se reemplaza un valor de otro procedimiento
+      p.observacion = [p.observacion, p.motivo_correccion].filter(function (x) { return String(x || '').trim(); }).join(' · ');
+      p.reemplaza_id = ''; p.motivo_correccion = '';
+    }
     if (p.reemplaza_id) {
       var orig = existentes[p.reemplaza_id];
       if (!orig || orig.recipiente_id !== p.recipiente_id) throw error_('La corrección no apunta a un pesaje válido');

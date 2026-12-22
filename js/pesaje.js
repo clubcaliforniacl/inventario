@@ -88,7 +88,11 @@ async function iniciar() {
   if (act && act.proc && act.proc.sucursal_id === st.suc) {
     // 0.18.0: si administración borró ese procedimiento, no se continúa
     try { const e = await llamar('procedimiento_estado', { sucursal_id: st.suc, procedimiento_id: act.proc.id });
-      if (e.proc_existe === false) { localStorage.removeItem(K_ACTIVO); aviso('El procedimiento que quedó abierto fue borrado por administración. Elija de nuevo.', 'warn', 8000); return pantallaInicio(); } } catch (e) { /* sin internet: se continúa */ }
+      if (e.proc_existe === false) { localStorage.removeItem(K_ACTIVO); aviso('El procedimiento que quedó abierto fue borrado por administración. Elija de nuevo.', 'warn', 8000); return pantallaInicio(); }
+      if (e.proc_estado && e.proc_estado !== 'EN_CURSO') { localStorage.removeItem(K_ACTIVO); return pantallaInicio(); }   // 0.18.1: ya estaba terminado
+      (e.pesajes || []).forEach(p => { if (p.procedimiento_id === act.proc.id && !(act.pesados || {})[p.recipiente_id]) (act.pesados = act.pesados || {})[p.recipiente_id] = Object.assign({ enviado: true }, p); });
+      Object.keys(act.pesados || {}).forEach(k => { if (act.pesados[k].procedimiento_id && act.pesados[k].procedimiento_id !== act.proc.id) delete act.pesados[k]; });
+    } catch (e) { /* sin internet: se continúa */ }
     st.proc = act.proc; st.pesados = act.pesados || {}; st.est = act.est;
     aviso('Continuando el procedimiento que quedó abierto', 'warn');
     return irPesaje();
@@ -185,7 +189,7 @@ async function comenzar(s) {
   const datos = { id: s.en_curso ? s.en_curso.id : uuid(), sucursal_id: st.suc, tipo: s.tipo, turno: s.turno };
   try {
     const r = await llamar('procedimiento_iniciar', datos);
-    st.proc = r.procedimiento;
+    st.proc = r.procedimiento; st.pesados = {};   // 0.18.1: nunca arrastrar lo registrado en otro procedimiento
     if (r.reanudado) {
       const e = await cargarEstado(st.proc.id);
       st.est = e;
@@ -194,7 +198,7 @@ async function comenzar(s) {
     }
   } catch (e) {
     if (e.codigo !== 'RED') return aviso(e.message, 'bad', 6000);
-    st.proc = Object.assign({ estado: 'EN_CURSO', inicio: new Date().toISOString(), trabajadora_id: st.user.id }, datos);
+    st.proc = Object.assign({ estado: 'EN_CURSO', inicio: new Date().toISOString(), trabajadora_id: st.user.id }, datos); st.pesados = {};
     encolar('procedimiento_iniciar', datos);
   }
   st.proc.t0 = Date.now();
@@ -202,7 +206,7 @@ async function comenzar(s) {
 }
 
 /* ================= Pesaje ================= */
-function guardarActivo() { if (st.proc) jset(K_ACTIVO, { proc: st.proc, pesados: st.pesados, est: st.est }); }
+function guardarActivo() { if (st.proc && st.vista !== 'fin') jset(K_ACTIVO, { proc: st.proc, pesados: st.pesados, est: st.est }); }   // 0.18.1: no tras terminar (los envíos atrasados lo reabrían)
 const recs = () => st.est.recipientes;
 const pendientes = () => recs().filter(r => !st.pesados[r.id]);
 /** Parte 1: lo que se pesa (p). Parte 2: lo que se cuenta (u). */
