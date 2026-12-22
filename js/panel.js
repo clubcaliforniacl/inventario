@@ -83,8 +83,10 @@ async function cargar() {
     st.D = await llamar('panel_datos', { desde: st.f.desde, hasta: st.f.hasta, sucursal_id: st.f.suc });
     const pi = st.D.piloto || {}, dia = f => f.split('-').reverse().join('-');
     if (pi.recortado) { st.f.desde = pi.inicio; $('#fDes').value = pi.inicio; }
-    $('#avisoPiloto').innerHTML = pi.es ? `<p class="aviso warn" style="margin:0"><b>Prueba piloto.</b> Estos datos son anteriores al inicio oficial (${dia(pi.inicio)}) y no se suman a las estadísticas.</p>`
-      : pi.recortado ? `<p class="aviso" style="margin:0">Se muestra desde el inicio oficial (${dia(pi.inicio)}). Para ver la prueba piloto, elija fechas anteriores a ese día.</p>` : '';
+    $('#avisoPiloto').innerHTML = pi.es ? `<p class="aviso warn" style="margin:0"><b>Prueba piloto</b> (antes del ${dia(pi.inicio)}). Se ve aparte y no se suma a las estadísticas oficiales. <button class="sm" data-piloto="0">Volver a los datos oficiales</button></p>`
+      : pi.recortado ? `<p class="aviso" style="margin:0">Se muestra desde el inicio oficial (${dia(pi.inicio)}). <button class="sm sec" data-piloto="1">Ver la prueba piloto aparte</button></p>` : '';
+    $('#avisoPiloto').querySelectorAll('[data-piloto]').forEach(b => { b.onclick = () => verPiloto(b.dataset.piloto === '1'); });
+    const bp = $('#btnPil'); if (bp) { bp.textContent = pi.es ? 'Datos oficiales' : 'Prueba piloto'; bp.classList.toggle('on', !!pi.es); }
     if (st.D.ve_caja && !app.querySelector('[data-t="caja"]')) app.querySelector('.tabs:not(.mas)').insertAdjacentHTML('beforeend', `<button data-t="caja" class="${st.tab === 'caja' ? 'on' : ''}">Efectivo</button>`);
     st.bajo = null;
     st.caja = null; pintarFiltros(); pintar(); leerMovCrm();
@@ -103,7 +105,7 @@ function render() {
       <div class="filtros" id="filtros">
         <label>Desde<input type="date" id="fDes" value="${st.f.desde}"></label>
         <label>Hasta<input type="date" id="fHas" value="${st.f.hasta}"></label>
-        <div class="row" style="gap:6px"><button class="sec sm" data-r="0">Hoy</button><button class="sec sm" data-r="6">7 días</button><button class="sec sm" data-r="29">30 días</button></div>
+        <div class="row" style="gap:6px"><button class="sec sm" data-r="0">Hoy</button><button class="sec sm" data-r="6">7 días</button><button class="sec sm" data-r="29">30 días</button><button class="sec sm" id="btnPil">Prueba piloto</button></div>
         <label>Sucursal<select id="fSuc"><option value="">Todas</option></select></label>
         <label>Trabajadora<select id="fTra"><option value="">Todas</option></select></label>
         <label>Tipo<select id="fMed"><option value="">Todos</option><option value="PESO" ${st.f.med === 'PESO' ? 'selected' : ''}>Se pesan</option><option value="UNIDADES" ${st.f.med === 'UNIDADES' ? 'selected' : ''}>Por unidades</option></select></label>
@@ -119,11 +121,18 @@ function render() {
   $('#fTra').onchange = e => { st.f.trab = e.target.value; pintar(); };
   $('#fRec').onchange = e => { st.f.rec = e.target.value; pintar(); };
   $('#fMed').onchange = e => { st.f.med = e.target.value; st.f.rec = ''; pintarFiltros(); pintar(); };
+  $('#btnPil').onclick = () => verPiloto(!(st.D && st.D.piloto && st.D.piloto.es));
   app.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
     st.f.hasta = hoyLocal(); st.f.desde = sumaDias(st.f.hasta, -Number(b.dataset.r));
     $('#fDes').value = st.f.desde; $('#fHas').value = st.f.hasta; cargar();
   });
   app.querySelectorAll('.tabs').forEach(n => { n.onclick = e => { const b = e.target.closest('[data-t]'); if (b) irA(b.dataset.t); }; });
+}
+/** 0.19.2: la prueba piloto se ve aparte (fechas anteriores al inicio oficial) y se vuelve con un toque. */
+function verPiloto(si) {
+  const ini = (st.D && st.D.piloto && st.D.piloto.inicio) || '2026-12-22';
+  if (si) { st.f.desde = sumaDias(ini, -30); st.f.hasta = sumaDias(ini, -1); } else { st.f.hasta = hoyLocal(); st.f.desde = sumaDias(st.f.hasta, -6); }
+  $('#fDes').value = st.f.desde; $('#fHas').value = st.f.hasta; st.caja = null; st.res = null; cargar();
 }
 function irA(t) { st.tab = t; app.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.t === t)); pintar(); }
 function pintarFiltros() {
@@ -782,10 +791,10 @@ function vIncidencias(v, x) {
 
 /* ---------- 6. Taras ---------- */
 /* ---------- Resumen por producto, para ver e imprimir (0.17.0) ---------- */
-const PERIODOS = { hoy: 'Hoy', ayer: 'Ayer', semana: 'Esta semana', semant: 'Semana pasada', mes: 'Este mes', mesant: 'Mes pasado', otro: 'Otras fechas' };
+const PERIODOS = { hoy: 'Hoy', ayer: 'Ayer', semana: 'Esta semana', semant: 'Semana pasada', mes: 'Este mes', mesant: 'Mes pasado', piloto: 'Prueba piloto', otro: 'Otras fechas' };
 function fechasPeriodo(k, hoy) {
   const ds = (new Date(hoy + 'T12:00:00Z').getUTCDay() + 6) % 7, lun = sumaDias(hoy, -ds), m1 = hoy.slice(0, 8) + '01', fm = sumaDias(m1, -1);
-  return { hoy: [hoy, hoy], ayer: [sumaDias(hoy, -1), sumaDias(hoy, -1)], semana: [lun, hoy], semant: [sumaDias(lun, -7), sumaDias(lun, -1)], mes: [m1, hoy], mesant: [fm.slice(0, 8) + '01', fm] }[k];
+  return { hoy: [hoy, hoy], ayer: [sumaDias(hoy, -1), sumaDias(hoy, -1)], semana: [lun, hoy], semant: [sumaDias(lun, -7), sumaDias(lun, -1)], mes: [m1, hoy], mesant: [fm.slice(0, 8) + '01', fm], piloto: (i => [sumaDias(i, -30), sumaDias(i, -1)])((st.D.piloto || {}).inicio || '2026-12-22') }[k];
 }
 function vResumen(v) {
   const D = st.D, suc = sucPanel(), dm = f => f.split('-').reverse().join('-');
@@ -846,7 +855,7 @@ function vResumen(v) {
 function armarImpresion(titulo, cuerpo, R) {
   let z = $('#impresion'); if (!z) { z = document.createElement('div'); z.id = 'impresion'; document.body.appendChild(z); }
   const quien = R.desde === R.hasta ? R.responsables.map(p => `${proc(p.tipo, p.turno)}: ${esc(p.nombre)}${p.estado === 'INCOMPLETO' ? ' (incompleto)' : p.estado === 'EN_CURSO' ? ' (en curso)' : ''}`).join(' · ') : `${R.dias.length} ${R.dias.length === 1 ? 'día' : 'días'} con registros`;
-  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.19.1" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
+  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.19.2" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
   return z.querySelector('img');
 }
 function vCaja(v) {

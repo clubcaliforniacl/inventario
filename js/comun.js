@@ -2,7 +2,7 @@
  * Funciones comunes: configuración del equipo, llamadas al servidor, sesión, acceso con PIN y avisos.
  */
 const CC = (() => {
-  const PAG_VER = '0.19.1';  // versión de la página (debe coincidir con ?v= en los .html)
+  const PAG_VER = '0.19.2';  // versión de la página (debe coincidir con ?v= en los .html)
   const CFG_KEY = 'cc_cfg', SES_KEY = 'cc_ses', SES_MIN = 30;
 
   /* ---------- utilidades ---------- */
