@@ -7,7 +7,8 @@
 <link rel="icon" type="image/png" href="img/logo.png?v=0.19.0">
 <link rel="stylesheet" href="css/app.css?v=0.19.0">
 <style>
-main{max-width:1320px}
+main{max-width:1320px;grid-template-columns:minmax(0,1fr)}   /* 0.19.0: en celular nada se sale de la pantalla */
+.stack td>div{min-width:0}
 .filtros{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
 .filtros label{min-width:130px}
 .tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}

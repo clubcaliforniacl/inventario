@@ -1096,7 +1096,7 @@ function vTurnosMerma(v) {
     { h: 'Vendido', num: 1, v: t => g(t.vend) + ' g' + (t.uVend ? `<br><span class="mut">${t.uVend} u</span>` : ''), csv: t => t.vend },
     { h: 'Aceptado', num: 1, v: t => g(t.lim) + ' g', csv: t => t.lim },
     { h: 'Merma', num: 1, v: t => `<b>${textoMerma(t)}</b>${t.valor ? `<br><span class="mut">${pesosP(t.valor)}</span>` : ''}`, csv: t => t.falta },
-    { h: 'Resultado', v: t => veredicto(t) + detalle(t), csv: t => t.mal ? 'SOBRE LO ACEPTADO' : 'OK' }]
+    { h: 'Resultado', v: t => `<div>${veredicto(t)}${detalle(t)}</div>`, csv: t => t.mal ? 'SOBRE LO ACEPTADO' : 'OK' }]
     .concat(R !== null || D.ve_caja ? [{ h: 'Efectivo', v: t => difCaja(cajaTurno(R, t)), csv: t => { const c = cajaTurno(R, t); return c && c.diferencia !== null ? c.diferencia : ''; } }] : [])
     .concat([{ h: '', v: t => `<button class="sec sm" data-ver="${esc(t.k)}">Ver e imprimir</button>` }]);
   v.innerHTML = barraSub(v, 'Turnos', chk('oMal', 'Solo sobre lo aceptado', soloMal), true) + `
