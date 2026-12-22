@@ -296,7 +296,8 @@ function vProcedimientos(v, x) {
     { h: 'Aprobó', v: p => p.aprobado_por ? esc(nomT(p.aprobado_por)) : '', csv: p => p.aprobado_por ? nomT(p.aprobado_por) : '' },
     { h: 'Alertas', num: 1, v: p => Number(p.alertas) ? `<b>${p.alertas}</b>` : '0', csv: p => Number(p.alertas) },
     { h: 'Observaciones', v: p => esc(p.observaciones), k: 'observaciones' }
-  ];
+  ].concat(st.D.borra_proc ? [{ h: '', v: p => ultimoSuc[p.sucursal_id] === p.id ? `<button class="sec sm" data-borrar="${esc(p.id)}">Borrar</button>` : '' }] : []);
+  const ultimoSuc = {}; rows.forEach(p => { if (!ultimoSuc[p.sucursal_id]) ultimoSuc[p.sucursal_id] = p.id; });   // rows va del más nuevo al más antiguo
   const visibles = cols.filter(c => c.v);
   v.innerHTML = barraSub(v, 'Procedimientos', '', true) + `
     <h3 style="margin:4px 0 8px">Por responsable</h3>
@@ -304,7 +305,14 @@ function vProcedimientos(v, x) {
       { h: 'Incompletos', num: 1, v: t => t.inc }, { h: 'Pesajes manuales', num: 1, v: t => t.man }, { h: 'Pesajes con alerta', num: 1, v: t => t.al }],
       Object.values(porT).sort((a, b) => b.n - a.n))}
     <h3 style="margin:18px 0 8px">Detalle</h3>${tabla(visibles, rows)}`;
-  $('#btnCsv').onclick = () => descargarCSV('procedimientos', [{ h: 'id', k: 'id' }].concat(cols), rows);
+  $('#btnCsv').onclick = () => descargarCSV('procedimientos', [{ h: 'id', k: 'id' }].concat(cols.filter(c => c.h)), rows);
+  v.querySelectorAll('[data-borrar]').forEach(b => { b.onclick = () => { const p = rows.find(x => x.id === b.dataset.borrar);
+    const w = CC.ventana('Borrar procedimiento', `<p style="margin:0"><b>${esc(proc(p.tipo, p.turno))}</b> del ${esc(p.fecha_operacional)} (${esc(nomT(p.trabajadora_id))}, ${esc(p.pesados)} pesados). Se borran también sus pesajes y su conteo de efectivo, y el turno queda por hacer de nuevo. Queda una copia en la hoja Borrados.</p>
+      <label>Motivo<input id="pbM" value="Hecho por error"></label><button class="big" id="pbOk" style="background:var(--bad)">Borrar</button>`);
+    w.el.querySelector('#pbOk').onclick = async e => { const m = w.el.querySelector('#pbM').value.trim(); if (!m) return aviso('Indique el motivo', 'bad');
+      e.target.disabled = true;
+      try { const r = await llamar('procedimiento_borrar', { id: p.id, motivo: m }); w.cerrar(); aviso(`Borrado ✔ (${r.borrados.pesajes} pesajes, ${r.borrados.conteos} conteos de efectivo)`, 'ok', 6000); await cargar(); }
+      catch (err) { e.target.disabled = false; aviso(err.message, 'bad', 8000); } }; }; });
 }
 
 /* ---------- 3. Pesajes ---------- */
@@ -502,7 +510,8 @@ function pintarMovCrm() {
         ${m.duplicado ? `<span class="aviso warn" style="margin:0">Ya hay una reposición igual escrita a mano (${fecha(m.duplicado)}). Si es la misma, toque <b>No corresponde</b>.</span>` : ''}
         <div class="row" style="gap:8px;align-items:end"><label style="flex:2;min-width:180px">Producto del inventario<select data-k="rec">${m.recipientes.length === 1 ? '' : `<option value="">${m.recipientes.length ? '¿En cuál envase?' : '¿Qué producto es?'}</option>`}${(m.recipientes.length ? ops.filter(r => m.recipientes.includes(r.id)) : ops).map(r => `<option value="${esc(r.id)}">${esc(r.producto)}</option>`).join('')}</select></label>
           <label style="flex:1;min-width:170px">Hora en que ${m.tipo === 'ingreso' ? 'entró' : 'salió'}<input type="datetime-local" data-k="hora" value="${hLocal(m.fecha)}"></label>
-          <button data-ok>Aprobar</button><button class="sec" data-no>No corresponde</button></div></div>`; }).join('')}</div>
+          <button data-ok>Aprobar</button><button class="sec" data-no>No corresponde</button></div>
+        ${m.recipientes.length ? '' : `<div class="row" style="gap:8px;align-items:center"><span class="mut" style="flex:1;min-width:200px">Al aprobar, el inventario recordará que «${esc(m.producto)}» es el producto elegido: la próxima vez se reconoce solo. ¿No está en la lista?</span><button class="sec sm" data-nuevo>Agregar producto nuevo</button></div>`}</div>`; }).join('')}</div>
     ${ok > 1 ? `<div class="row"><button class="ok" id="mcTodos">Aprobar los ${ok} que calzan</button></div>` : ''}`);
   const item = i => { const d = z.querySelector(`[data-mov="${i}"]`), m = M.lista[i], h = d.querySelector('[data-k="hora"]').value;
     return { crm_id: m.id, accion: 'APROBAR', recipiente_id: d.querySelector('[data-k="rec"]').value, fecha_hora: h && h !== hLocal(m.fecha) ? new Date(h).toISOString() : '' }; };
@@ -516,6 +525,7 @@ function pintarMovCrm() {
     d.querySelector('[data-ok]').onclick = async () => { const it = item(i); if (!it.recipiente_id) return aviso('Elija el producto del inventario', 'bad');
       if (m.duplicado && !(await CC.confirmar('¿Aprobar igual?', 'Ya hay una reposición igual escrita a mano. Si la aprueba, el producto se sumará dos veces.', { si: 'Sí, son dos entradas' }))) return;
       enviar([it]); };
+    const bn = d.querySelector('[data-nuevo]'); if (bn) bn.onclick = () => nuevoDesdeCrm(m, M.suc);
     d.querySelector('[data-no]').onclick = () => {
       const w = CC.ventana('No corresponde', `<p style="margin:0">${esc(m.producto)}: ${m.tipo === 'ingreso' ? '+' : '−'}${cant(m.cantidad, m.unidad === 'u')}. No entrará al inventario y no volverá a aparecer. El CRM no cambia.</p>
         <label>Motivo<input id="mcMot" value="${m.duplicado ? 'Ya estaba escrito a mano' : 'Corrección del stock'}"></label><button id="mcNo">Confirmar</button>`);
@@ -524,6 +534,24 @@ function pintarMovCrm() {
   const t = $('#mcTodos'); if (t) t.onclick = async () => {
     const xs = M.lista.map((m, i) => [m, i]).filter(([m]) => listo(m));
     if (await CC.confirmar('¿Aprobar todos estos?', xs.map(([m]) => `${m.producto} ${m.tipo === 'ingreso' ? '+' : '−'}${cant(m.cantidad, m.unidad === 'u')}`).join(' · '), { si: 'Aprobar' })) enviar(xs.map(([, i]) => item(i)));
+  };
+}
+/* 0.18.0: alta de un producto que llegó por el CRM y no está en el inventario, sin salir de Reposiciones */
+function nuevoDesdeCrm(m, suc) {
+  const u = m.unidad === 'u', cats = [...new Set(st.D.recipientes.filter(r => r.sucursal_id === suc && r.categoria).map(r => r.categoria))].sort();
+  const w = CC.ventana('Agregar producto nuevo', `<p style="margin:0">En el CRM se llama <b>${esc(m.producto)}</b> y se registra en <b>${u ? 'unidades (se cuenta)' : 'gramos (se pesa)'}</b>. Queda activo desde ahora y aparece en el próximo pesaje.</p>
+    <label>Nombre en el inventario<input id="npN" value="${esc(m.producto)}" autocomplete="off"></label>
+    <label>Categoría<input id="npC" list="npCs" autocomplete="off"><datalist id="npCs">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
+    ${u ? '' : `<label>Tara: peso del envase vacío, en gramos<input id="npT" type="number" step="0.01" inputmode="decimal" placeholder="ej: 112.5"></label><p class="mut" style="margin:0">Si todavía no tiene envase, déjelo para después: cree el producto en Recipientes cuando lo tenga.</p>`}
+    <button id="npOk">Agregar</button>`);
+  const q = s => w.el.querySelector(s);
+  q('#npOk').onclick = async e => {
+    const producto = q('#npN').value.trim(), datos = { sucursal_id: suc, producto, categoria: q('#npC').value.trim(), nombre_crm: m.producto, metodo: 'MANUAL' };
+    if (!producto) return aviso('Escriba el nombre', 'bad');
+    if (u) datos.medida = 'UNIDADES'; else { const t = Number(q('#npT').value); if (!(t > 0)) return aviso('Escriba la tara del envase vacío', 'bad'); datos.tara_g = t; datos.medida = 'PESO'; }
+    e.target.disabled = true;
+    try { const r = await llamar('recipiente_crear', datos); w.cerrar(); aviso(`${r.recipiente.producto} agregado (${r.recipiente.id}) ✔ Ahora puede aprobar el movimiento.`, 'ok', 6000); await cargar(); }
+    catch (err) { e.target.disabled = false; aviso(err.message, 'bad', 7000); }
   };
 }
 /* Reposición pesada con la balanza: tres formas (ver METODOS_REPO en el servidor). Agregado = después − antes. */
@@ -812,7 +840,7 @@ function vResumen(v) {
 function armarImpresion(titulo, cuerpo, R) {
   let z = $('#impresion'); if (!z) { z = document.createElement('div'); z.id = 'impresion'; document.body.appendChild(z); }
   const quien = R.desde === R.hasta ? R.responsables.map(p => `${proc(p.tipo, p.turno)}: ${esc(p.nombre)}${p.estado === 'INCOMPLETO' ? ' (incompleto)' : p.estado === 'EN_CURSO' ? ' (en curso)' : ''}`).join(' · ') : `${R.dias.length} ${R.dias.length === 1 ? 'día' : 'días'} con registros`;
-  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.17.1" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
+  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.18.0" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
   return z.querySelector('img');
 }
 function vCaja(v) {
@@ -841,14 +869,14 @@ function vCaja(v) {
     { h: 'Retiros', num: 1, v: x => val(x.salio), csv: x => x.salio }, { h: 'Contado final', num: 1, v: x => `<b>${$$(x.contado)}</b>`, csv: x => x.contado }, { h: 'Diferencia del día', v: x => dif(x.diferencia), csv: x => x.diferencia }];
   const conteos = R.conteos.slice().reverse(), retiros = R.retiros.slice().reverse();
   const cCon = [{ h: 'Fecha', v: c => fecha(c.fecha) }, { h: 'Conteo', v: c => `<b>${nom(c)}</b>${c.corregido ? ` <span class="mut">corregido: ${esc(c.corregido)}</span>` : ''}` }, { h: 'Contó', v: c => esc(nomT(c.trabajadora_id)) },
-    { h: 'Había', num: 1, v: c => val(c.habia) }, { h: 'Entró (CRM)', num: 1, v: c => val(c.entro) }, { h: 'Retiros', num: 1, v: c => val(c.salio) }, { h: 'Debería haber', num: 1, v: c => val(c.deberia) },
+    { h: 'Había', num: 1, v: c => val(c.habia) }, { h: 'Entró (CRM)', num: 1, v: c => val(c.entro) + (c.pendiente ? `<br><span class="mut">+ ${$$(c.pendiente)} pendiente de pago</span>` : '') }, { h: 'Retiros', num: 1, v: c => val(c.salio) }, { h: 'Debería haber', num: 1, v: c => val(c.deberia) },
     { h: 'Contado', num: 1, v: c => `<b>${$$(c.contado)}</b><br><span class="mut">${$$(c.billetes)} billetes<br>${$$(c.monedas)} monedas</span>` }, { h: 'Diferencia', v: c => c.primero ? '<span class="mut">Primer conteo</span>' : dif(c.diferencia) }, { h: '', v: c => `<button class="sec sm" data-cor="${esc(c.id)}">Corregir</button>` }];
   const cRet = [{ h: 'Cuándo se sacó', v: m => fecha(m.fecha) }, { h: 'Monto', num: 1, v: m => `<b>${$$(m.monto)}</b>` }, { h: 'Quién lo sacó', v: m => esc(nomT(m.retirado_por)) }, { h: 'Nota', v: m => esc(m.observacion) }, { h: 'Anotado', v: m => `<span class="mut">${fecha(m.registrado)}</span>` }, { h: '', v: m => `<button class="sec sm" data-aret="${esc(m.id)}">Anular</button>` }];
   const A = R.ahora;
   v.innerHTML = barraSub(v, 'Efectivo', '<button class="sec sm" id="cjAct">Actualizar</button><button class="sm" id="cjRet">Registrar retiro</button>', true)
-    + '<p class="mut" style="margin:0 0 10px">Solo usted ve esta pestaña. Debería haber = conteo anterior + ventas en efectivo del CRM − retiros.</p>'
+    + '<p class="mut" style="margin:0 0 10px">Solo usted ve esta pestaña. Debería haber = conteo anterior + ventas en efectivo <b>pagadas</b> en el CRM − retiros. Las ventas en efectivo que en el CRM siguen <b>pendiente de pago</b> no se suman: aparecen aparte, debajo de «Entró».</p>'
     + (R.aviso ? `<p class="aviso warn">No se pudieron leer las ventas del CRM: ${esc(R.aviso)}</p>` : '')
-    + (A ? `<div class="cuenta" style="margin-bottom:12px"><div><span>Último conteo</span><b>${$$(A.habia)}</b></div><div><span>Entró después</span><b>${val(A.entro)}</b></div><div><span>Retiros después</span><b>${$$(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${val(A.deberia)}</b></div></div>`
+    + (A ? `<div class="cuenta" style="margin-bottom:12px"><div><span>Último conteo</span><b>${$$(A.habia)}</b></div><div><span>Entró después</span><b>${val(A.entro)}</b>${A.pendiente ? `<span class="mut">+ ${$$(A.pendiente)} pendiente de pago</span>` : ''}</div><div><span>Retiros después</span><b>${$$(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${val(A.deberia)}</b></div></div>`
       : '<p class="aviso">Todavía no hay conteos. El primero aparecerá cuando alguien termine una apertura o un cierre y escriba el efectivo.</p>')
     + (R.sin_conteo.length ? `<p class="aviso warn">Terminados sin contar el efectivo: ${R.sin_conteo.map(x => `${nom(x)} del ${dia(x.dia)}`).join(', ')}.</p>` : '')
     + (dias.length ? '<h3 style="margin:4px 0 8px">Por día</h3>' + tabla(cDia, dias) + '<h3 style="margin:16px 0 8px">Cada conteo</h3>' + tabla(cCon, conteos)

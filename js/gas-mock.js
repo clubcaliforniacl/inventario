@@ -30,6 +30,7 @@
       getLastRow: () => rows().length,
       getLastColumn: () => rows().reduce((m, r) => Math.max(m, r.length), 0),
       getMaxRows: () => 1e6, insertRowsAfter() {}, setFrozenRows() {},
+      deleteRow(n) { rows().splice(n - 1, 1); persist(); },
       getRange(r, c, nr = 1, nc = 1) {
         return {
           getValues: () => rows().slice(r - 1, r - 1 + nr).map(row => { const o = []; for (let j = 0; j < nc; j++) o.push(dec(row[c - 1 + j] === undefined ? '' : row[c - 1 + j])); return o; }),

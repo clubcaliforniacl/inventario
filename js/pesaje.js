@@ -86,6 +86,9 @@ async function iniciar() {
   enviarCola();
   const act = jget(K_ACTIVO, null);
   if (act && act.proc && act.proc.sucursal_id === st.suc) {
+    // 0.18.0: si administración borró ese procedimiento, no se continúa
+    try { const e = await llamar('procedimiento_estado', { sucursal_id: st.suc, procedimiento_id: act.proc.id });
+      if (e.proc_existe === false) { localStorage.removeItem(K_ACTIVO); aviso('El procedimiento que quedó abierto fue borrado por administración. Elija de nuevo.', 'warn', 8000); return pantallaInicio(); } } catch (e) { /* sin internet: se continúa */ }
     st.proc = act.proc; st.pesados = act.pesados || {}; st.est = act.est;
     aviso('Continuando el procedimiento que quedó abierto', 'warn');
     return irPesaje();
@@ -667,7 +670,11 @@ function terminar() {
   v.el.querySelector('#tOk').onclick = async e => {
     const obs = st.obs = v.el.querySelector('#tObs').value.trim();
     if (faltan.length && !obs) return aviso('Escriba por qué faltan recipientes', 'bad');
-    const vacio = [tBil, tMon].filter(i => CC.montoDe(i) === null);
+    const vacio = [tBil, tMon].filter(i => CC.montoDe(i) === null), nB = CC.montoDe(tBil), nM = CC.montoDe(tMon);
+    // 0.18.0: los billetes chilenos suman miles exactos y las monedas de 10 en 10 (evita escribirlos al revés)
+    if (nB !== null && nB % 1000) { tBil.focus(); return aviso(`Billetes: ${CC.pesos(nB)} no puede ser, los billetes suman miles exactos. ¿Escribió las monedas en billetes?`, 'bad', 8000); }
+    if (nM !== null && nM % 10) { tMon.focus(); return aviso(`Monedas: ${CC.pesos(nM)} no puede ser, las monedas suman de 10 en 10. Revise el monto.`, 'bad', 8000); }
+    if (nM !== null && nM > 20000 && !(await confirmar('¿Tantas monedas?', `Escribió ${CC.pesos(nM)} en monedas y ${CC.pesos(nB || 0)} en billetes. Revise que no estén al revés.`, { si: 'Está bien así', no: 'Corregir' }))) return tMon.focus();
     if (vacio.length === 1) { vacio[0].focus(); return aviso(`Faltan ${vacio[0] === tBil ? 'los billetes' : 'las monedas'}. Si no hay, escriba 0.`, 'bad', 5000); }
     if (vacio.length) {
       tBil.focus();
