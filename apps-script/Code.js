@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.18.1';
+var VERSION = '0.19.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -72,6 +72,8 @@ var CONFIG_INICIAL = {
   apertura_vs_cierre_tol_g: 2,
   dif_alerta_pct: 30,
   traspaso_max_min: 120,           // el traspaso de turno solo vale si el cierre terminó hace menos de esto
+  merma_turno_pct: 1,             // 0.19.0: merma aceptada en un turno, como % de lo vendido en el turno
+  merma_margen_g: 0.2,            // 0.19.0: diferencia por cepa y turno que se atribuye a la balanza (en unidades, 0)
   contraste_tol_g: 2               // contraste con ventas: diferencia aceptada en productos que se pesan (en unidades no hay tolerancia)
 };
 
@@ -251,6 +253,7 @@ var ACCIONES = {
   reposicion_registrar: ['ADMIN', accReposicionRegistrar_],
   reposicion_anular: ['ADMIN', accReposicionAnular_],
   panel_datos: ['ADMIN', accPanelDatos_],
+  bajo_stock: ['ADMIN', accBajoStock_, 'SIN_BLOQUEO'],   // 0.19.0
   turnos_guardar: ['ADMIN', accTurnosGuardar_],
   // 0.12.0: contraste con el CRM. SIN_BLOQUEO: consultan el CRM fuera del bloqueo para no detener a las vendedoras.
   contraste_calcular: ['ADMIN', accContrasteCalcular_, 'SIN_BLOQUEO'],
@@ -1163,6 +1166,46 @@ function accPanelDatos_(d, u) {
     sucursales: tabla_('Sucursales').map(limpiar_),
     turnos: tabla_('Turnos').map(limpiar_)
   };
+}
+
+/**
+ * 0.19.0: bajo stock. Usa el mínimo de cada producto en el CRM (products.stock_min), el mismo con que avisa el CRM.
+ * Compara el stock de la sucursal en el CRM y el último pesaje o conteo del inventario (más entradas y salidas aprobadas después).
+ */
+function accBajoStock_(d, u) {
+  var suc = d.sucursal_id;
+  if (!suc) throw error_('Elija una sucursal');
+  if (!crmListo_() || typeof crmMinimos_ !== 'function') return { disponible: false };
+  var r2 = function (n) { return Math.round(n * 100) / 100; };
+  var mins = crmMinimos_(suc), porClave = {};
+  Object.keys(mins).forEach(function (k) { porClave[normNombre_(k)] = mins[k]; });
+  var ult = {}; tabla_('Ultimos').forEach(function (x) { ult[x.recipiente_id] = x; });
+  var anul = {}, movs = tabla_('Movimientos').filter(function (m) { return m.sucursal_id === suc; });
+  movs.forEach(function (m) { if (m.anula_id) anul[m.anula_id] = true; });
+  movs = movs.filter(function (m) { return (m.tipo === 'REPOSICION' || m.tipo === 'SALIDA') && !anul[m.id]; });
+  var grupos = {}, usados = {};
+  tabla_('Recipientes').filter(function (r) { return verdad_(r.activo) && r.sucursal_id === suc; }).forEach(function (r) {
+    var m = null; clavesCrm_(r).some(function (k) { m = porClave[k]; return !!m; });
+    if (!m || !(m.minimo > 0)) return;
+    usados[m.nombre] = true;
+    var g = grupos[m.nombre] = grupos[m.nombre] || { producto: r.producto, nombre_crm: m.nombre, minimo: m.minimo, stock_crm: r2(m.stock), unidad: esUnidades_(r) ? 'u' : 'g', recipientes: [], inventario: 0, completo: true, pesado: '' };
+    g.recipientes.push(r.id);
+    var x = ult[r.id];
+    if (!x || x.neto_g === '' || x.neto_g === null) { g.completo = false; return; }
+    var t = new Date(x.fecha_hora).getTime();
+    var mov = movs.filter(function (mv) { return mv.recipiente_id === r.id && new Date(mv.fecha_hora).getTime() > t; }).reduce(function (s, mv) { return s + Number(mv.cantidad); }, 0);
+    g.inventario += Number(x.neto_g) + mov;
+    if (!g.pesado || iso_(new Date(x.fecha_hora)) > g.pesado) g.pesado = iso_(new Date(x.fecha_hora));
+  });
+  var filas = Object.keys(grupos).map(function (k) {
+    var g = grupos[k]; g.recipientes = g.recipientes.join(','); g.inventario = g.completo ? r2(g.inventario) : null;
+    g.bajo_crm = g.stock_crm <= g.minimo; g.bajo_inv = g.inventario !== null && g.inventario <= g.minimo;
+    return g;
+  });
+  // Cepas con mínimo en el CRM que no están en el inventario de la sucursal (solo las que se venden por gramos)
+  var fuera = Object.keys(mins).map(function (k) { return mins[k]; }).filter(function (m) { return !usados[m.nombre] && m.minimo > 0 && m.visible && m.unidad === 'g' && m.stock <= m.minimo; })
+    .map(function (m) { return { nombre_crm: m.nombre, minimo: m.minimo, stock_crm: r2(m.stock), unidad: 'g' }; });
+  return { disponible: true, leido: iso_(new Date()), filas: filas, fuera: fuera };
 }
 
 function accTurnosGuardar_(d, u) {

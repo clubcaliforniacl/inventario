@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Panel administrativo – Club California</title>
-<link rel="icon" type="image/png" href="img/logo.png?v=0.18.1">
-<link rel="stylesheet" href="css/app.css?v=0.18.1">
+<link rel="icon" type="image/png" href="img/logo.png?v=0.19.0">
+<link rel="stylesheet" href="css/app.css?v=0.19.0">
 <style>
 main{max-width:1320px}
 .filtros{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
@@ -13,6 +13,7 @@ main{max-width:1320px}
 .tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
 .tabs button{flex:none;background:#fff;color:var(--ink);border:1px solid var(--line);min-height:44px}
 .tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.tabs.mas{align-items:center;gap:4px}.tabs.mas span{flex:none;font-size:13px;margin-right:4px}.tabs.mas button{min-height:34px;font-size:13px;padding:4px 10px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px}
 .kpi{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:grid;gap:2px}
 .kpi span{font-size:13px;color:var(--mut);font-weight:600}
@@ -30,15 +31,15 @@ td.pasos{display:flex;flex-wrap:wrap;gap:6px}
 </head>
 <body>
 <div class="top">
-  <img class="logo" src="img/logo.png?v=0.18.1" alt="" width="44" height="44"><div class="brand">Club California<small>Panel administrativo</small></div>
+  <img class="logo" src="img/logo.png?v=0.19.0" alt="" width="44" height="44"><div class="brand">Club California<small>Panel administrativo</small></div>
   <a class="btn sec sm" href="index.html" style="min-height:38px">Pesaje</a>
   <a class="btn sec sm" href="recipientes.html" style="min-height:38px">Recipientes</a>
   <span class="user" id="usuario"></span>
   <button class="ghost sm hidden" id="btnSalir">Salir</button>
 </div>
 <div id="app"><main><p class="mut">Cargando…</p></main></div>
-<script src="js/balanza.js?v=0.18.1"></script>
-<script src="js/comun.js?v=0.18.1"></script>
-<script src="js/panel.js?v=0.18.1"></script>
+<script src="js/balanza.js?v=0.19.0"></script>
+<script src="js/comun.js?v=0.19.0"></script>
+<script src="js/panel.js?v=0.19.0"></script>
 </body>
 </html>
