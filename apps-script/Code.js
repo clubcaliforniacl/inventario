@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.20.1';
+var VERSION = '0.20.2';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -282,13 +282,16 @@ function manejar_(req) {
       if (def[0] === 'ADMIN' && usuario.rol !== 'ADMIN') return { ok: false, error: 'Solo administración puede hacer esto', codigo: 'PERMISO' };
     }
     if (def[2] === 'SIN_BLOQUEO') { var r0 = def[1](req.datos || {}, usuario) || {}; r0.ok = true; return r0; }
-    var lock = LockService.getScriptLock();
+    var lock = LockService.getScriptLock(), res;
+    DESPUES_ = [];
     lock.waitLock(15000);
     try {
-      var res = def[1](req.datos || {}, usuario) || {};
+      res = def[1](req.datos || {}, usuario) || {};
       res.ok = true;
-      return res;
     } finally { lock.releaseLock(); }
+    // 0.20.2: tareas que consultan el CRM, ya fuera del bloqueo para no detener a las demás
+    while (DESPUES_.length) { var fn = DESPUES_.shift(); try { fn(res); } catch (e2) { Logger.log('Después: ' + e2.message); } }
+    return res;
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err), codigo: err && err.codigo };
   }
@@ -672,6 +675,7 @@ function accProcTerminar_(d, u) {
     participantes: participantes_(vals, u.id), terminado_por: u.id
   });
   auditar_(u.id, 'PROC_TERMINAR', p.id + ' ' + (faltan.length ? 'INCOMPLETO faltan ' + faltan.map(function (r) { return r.id; }).join(',') : 'COMPLETO'));
+  if (p.tipo === 'CIERRE') DESPUES_.push(function (res) { fotoAlCerrar_(p.id, res); });   // 0.20.2
   return { procedimiento: procPublico_(buscar_('Procedimientos', 'id', p.id), nombres_()) };
 }
 
@@ -1727,6 +1731,39 @@ function accProcComparar_(d, u) {
     diferencias: dif.map(function (f) { var o = {}; ['producto', 'recipientes', 'unidad', 'fisico', 'stock_crm', 'dif_stock', 'stock_estado', 'salida', 'vendido_crm', 'retiros_crm', 'diferencia', 'venta_estado'].forEach(function (c) { o[c] = f[c] === undefined ? '' : f[c]; }); return o; }) };
 }
 
+/** 0.20.2: tareas que el despachador corre al soltar el bloqueo (ver doPost). */
+var DESPUES_ = [];
+
+/**
+ * 0.20.2: al terminar un cierre guarda en ese momento la foto del stock del CRM (origen CIERRE) y la comparación
+ * con lo pesado, sin esperar al activador de 5 minutos. Si el CRM falla, el cierre igual queda terminado y el activador lo reintenta.
+ */
+function fotoAlCerrar_(procId, res) {
+  if (typeof crmListo_ !== 'function' || !crmListo_() || typeof crmStockSucursal_ !== 'function') return;
+  var p = buscar_('Procedimientos', 'id', procId);
+  if (!p || p.tipo !== 'CIERRE' || p.estado === 'EN_CURSO') return;
+  if (!(crmSucursales_() || {})[p.sucursal_id]) return;
+  try {
+    var cuando = new Date(), r = guardarFotoStock_({ sucursal_id: p.sucursal_id, turno: p.turno, procedimiento_id: p.id, origen: 'CIERRE' }, crmStockSucursal_(p.sucursal_id), cuando);
+    if (res) res.foto_crm = { productos: r.productos, hora: iso_(cuando) };
+  } catch (e) {
+    Logger.log('Foto al cerrar ' + p.id + ': ' + e.message);
+    auditar_('AUTOMATICO', 'FOTO_STOCK_ERROR', p.sucursal_id + ' ' + p.turno + ' al cerrar · ' + e.message);
+    return;
+  }
+  if (Number(p.pesados) > 0) try { guardarComparacion_(p, new Date()); } catch (e) { Logger.log('Comparación al cerrar ' + p.id + ': ' + e.message); }
+}
+
+/** Calcula y guarda la comparación de un procedimiento terminado. */
+function guardarComparacion_(p, ahora) {
+  var filas = compararProc_(p), id = Utilities.getUuid();
+  if (!filas.length) return 0;
+  agregarVarias_('ComparacionCRM', filas.map(function (f) {
+    return Object.assign({ calculo_id: id, calculado: ahora, procedimiento_id: p.id, fecha: fechaTxt_(p.fecha_operacional), sucursal_id: p.sucursal_id, turno: p.turno, tipo: p.tipo }, f);
+  }));
+  return filas.length;
+}
+
 /** Lo llama fotoStockCRM (cada 5 minutos): guarda la comparación de las aperturas y cierres terminados hoy que aún no la tienen. */
 function compararPendientes_(ahora) {
   if (!crmListo_()) return;
@@ -1737,12 +1774,8 @@ function compararPendientes_(ahora) {
     return p.estado !== 'EN_CURSO' && Number(p.pesados) > 0 && fechaTxt_(p.fecha_operacional) === hoy && !hechas[p.id];
   }).slice(0, 4).forEach(function (p) {
     try {
-      var filas = compararProc_(p), id = Utilities.getUuid();
-      if (!filas.length) return;
-      agregarVarias_('ComparacionCRM', filas.map(function (f) {
-        return Object.assign({ calculo_id: id, calculado: ahora, procedimiento_id: p.id, fecha: hoy, sucursal_id: p.sucursal_id, turno: p.turno, tipo: p.tipo }, f);
-      }));
-      Logger.log('Comparación ' + p.sucursal_id + ' ' + p.tipo + ' ' + p.turno + ': ' + filas.length + ' productos');
+      var n = guardarComparacion_(p, ahora);
+      if (n) Logger.log('Comparación ' + p.sucursal_id + ' ' + p.tipo + ' ' + p.turno + ': ' + n + ' productos');
     } catch (e) {
       Logger.log('Comparación ' + p.id + ': ' + e.message);
       var c = CacheService.getScriptCache();
