@@ -93,7 +93,7 @@ async function iniciar() {
       (e.pesajes || []).forEach(p => { if (p.procedimiento_id === act.proc.id && !(act.pesados || {})[p.recipiente_id]) (act.pesados = act.pesados || {})[p.recipiente_id] = Object.assign({ enviado: true }, p); });
       Object.keys(act.pesados || {}).forEach(k => { if (act.pesados[k].procedimiento_id && act.pesados[k].procedimiento_id !== act.proc.id) delete act.pesados[k]; });
     } catch (e) { /* sin internet: se continúa */ }
-    st.proc = act.proc; st.pesados = act.pesados || {}; st.est = act.est;
+    st.proc = act.proc; st.pesados = act.pesados || {}; st.est = act.est; st.efe = act.efe || null;
     aviso('Continuando el procedimiento que quedó abierto', 'warn');
     return irPesaje();
   }
@@ -206,11 +206,24 @@ async function comenzar(s) {
 }
 
 /* ================= Pesaje ================= */
-function guardarActivo() { if (st.proc && st.vista !== 'fin') jset(K_ACTIVO, { proc: st.proc, pesados: st.pesados, est: st.est }); }   // 0.18.1: no tras terminar (los envíos atrasados lo reabrían)
+function guardarActivo() { if (st.proc && st.vista !== 'fin') jset(K_ACTIVO, { proc: st.proc, pesados: st.pesados, est: st.est, efe: st.efe && st.efe.proc === st.proc.id ? st.efe : null }); }   // 0.18.1: no tras terminar (los envíos atrasados lo reabrían)
 const recs = () => st.est.recipientes;
 const pendientes = () => recs().filter(r => !st.pesados[r.id]);
 /** Parte 1: lo que se pesa (p). Parte 2: lo que se cuenta (u). */
 const partes = () => ({ p: recs().filter(r => !esU(r)), u: recs().filter(esU) });
+/* 0.20.1: el procedimiento va por etapas, cada una se cierra apenas termina: 1 pesaje, 2 conteo, 3 efectivo, 4 terminar.
+   Así lo registrado queda listo por partes y se puede atender un pedido entre medio. */
+const etapas = () => { const P = partes(), l = []; if (P.p.length) l.push('P'); if (P.u.length) l.push('C'); l.push('E'); return l; };
+const cerradas = () => st.proc.cerrado || (st.proc.cerrado = {});
+const etapa = () => etapas().find(x => !cerradas()[x]) || 'F';
+const BTN_ETAPA = { P: 'Cerrar pesaje', C: 'Cerrar conteo', E: 'Efectivo', F: 'Terminar…' };
+function avanzar() {
+  if (document.querySelector('.modal')) return;
+  const et = etapa();
+  if (et === 'P' || et === 'C') return cerrarParte(et);
+  if (et === 'E') return pasoEfectivo();
+  terminar();
+}
 function siguiente(desde) {
   const l = recs(), i0 = l.findIndex(r => r.id === desde);
   const v = l.find(r => !st.pesados[r.id] && esVendido(r.id)); if (v) return v.id;   // revisando lo vendido: eso va primero
@@ -272,12 +285,13 @@ function irPesaje() {
   app.innerHTML = `<main>
     <div class="card row spread"><div><h2>${nombreProc(st.proc.tipo, st.proc.turno)}</h2><p class="mut" style="margin:0" id="prog"></p></div>
       <div style="flex:1;min-width:160px;max-width:420px"><div class="barra"><i id="barra"></i></div></div>
-      ${veVentas() ? '<button class="sec" id="btnVend">Vendido en este turno</button>' : ''}<button class="sec" id="btnFin">Terminar…</button></div>
+      ${veVentas() ? '<button class="sec" id="btnVend">Vendido en este turno</button>' : ''}<button class="ok" id="btnEt">${BTN_ETAPA[etapa()]}</button>${etapa() !== 'F' ? '<button class="sec" id="btnFin">Terminar…</button>' : ''}</div>
     <div class="pesaje">
       <aside class="card"><h3 style="margin-bottom:8px">Productos</h3><div class="lista" id="lista"></div></aside>
       <section class="card actual" style="display:grid;gap:14px" id="actual"></section>
     </div></main>`;
-  $('#btnFin').onclick = terminar;
+  $('#btnEt').onclick = avanzar;
+  if ($('#btnFin')) $('#btnFin').onclick = terminar;
   if ($('#btnVend')) $('#btnVend').onclick = () => verVendido(st.proc.turno);
   $('#lista').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { st.actual = b.dataset.id; pintarActual(); pintarLista(); } };
   pintarLista(); pintarActual();
@@ -427,12 +441,11 @@ function registrar(r, d, corr) {
   st.pesados[r.id] = Object.assign({}, p, { neto_g: calc.neto, tara_g: esU(r) ? 0 : r.tara_g, alerta: calc.alerta });
   guardarActivo(); CC.tocarSesion();
   encolar('pesajes_guardar', p);
-  const P = partes(), finPeso = !esU(r) && P.u.length && P.p.every(x => st.pesados[x.id]) && P.u.some(x => !st.pesados[x.id]);
-  if (finPeso) aviso('✔ Parte 1 terminada: todo pesado. Ahora Parte 2: contar las unidades (no se usa la balanza).', 'ok', 6000);
-  else aviso(`${r.producto} · ${cant(calc.neto, esU(r))} ✔`, 'ok', 1800);
+  const P = partes(), et = etapa(), hecho = l => l.every(x => st.pesados[x.id]);
+  aviso(`${r.producto} · ${cant(calc.neto, esU(r))} ✔`, 'ok', 1800);
   st.actual = siguiente(r.id) || r.id;
   pintarActual(); pintarLista();
-  if (!pendientes().length) return setTimeout(terminar, 600);
+  if ((et === 'P' && hecho(P.p)) || (et === 'C' && hecho(P.u)) || !pendientes().length) return setTimeout(avanzar, 600);
   if (esVendido(r.id) && !pendientes().some(x => esVendido(x.id))) { aviso('✔ Todo lo vendido está registrado. El resto: siga pesando o márquelo sin movimiento.', 'ok', 6000); setTimeout(terminar, 600); }
 }
 
@@ -626,6 +639,81 @@ function avisoDiferencias(c, obs, finalizar) {
   v.el.querySelector('#dOk').onclick = () => finalizar(v.el.querySelector('#dObs').value.trim() || obs, c);
 }
 
+/* ================= Etapas (0.20.1) ================= */
+/** Marca como sin movimiento los de la lista que no aparecen vendidos en el CRM. true si quedó todo registrado. */
+async function sinMovPendientes(lista) {
+  if (!(await confirmar('¿Sin movimiento?', `Se repetirá el último contenido de ${lista.length} productos. Use esto solo si no hubo ventas de ellos.`, { si: 'Sí, no se vendieron' }))) return false;
+  let sinVenta = lista;
+  if (veVentas() && st.proc.tipo === 'CIERRE') {   // lo que aparece vendido en el CRM no se marca: hay que pesarlo
+    aviso('Revisando las ventas del CRM…', 'info', 2500);
+    const c = await pedirVendido(st.proc.turno);
+    if (c) marcarVendidos(c); else aviso('No se pudieron revisar las ventas: se marcan todos los que eligió', 'warn', 5000);
+    sinVenta = lista.filter(r => !esVendido(r.id));
+  }
+  if (sinVenta.length) sinMovimientoVarios(sinVenta);
+  const quedan = lista.filter(r => !st.pesados[r.id]);
+  if (quedan.length) { aviso(`${quedan.length} con ventas en el CRM no se marcaron: péselos o cuéntelos`, 'warn', 7000); st.actual = quedan[0].id; pintarActual(); pintarLista(); return false; }
+  return true;
+}
+
+/** 1 · Cerrar pesaje (P) o 2 · Cerrar conteo (C): resumen de esa parte y paso a la siguiente. */
+function cerrarParte(x) {
+  if (document.querySelector('.modal')) return;
+  const P = partes(), lista = x === 'P' ? P.p : P.u, falt = lista.filter(r => !st.pesados[r.id]), conBase = falt.filter(r => base(r));
+  const ps = lista.map(r => st.pesados[r.id]).filter(Boolean), nom = x === 'P' ? 'pesaje' : 'conteo';
+  const sig = etapas()[etapas().indexOf(x) + 1], txtSig = sig === 'C' ? 'contar las unidades' : 'contar el efectivo';
+  const v = ventana(x === 'P' ? '1 · Cerrar pesaje' : '2 · Cerrar conteo', `
+    <div class="cuenta"><div><span>${x === 'P' ? 'Pesados' : 'Contados'}</span><b>${ps.length}/${lista.length}</b></div><div><span>Sin movimiento</span><b>${ps.filter(p => p.metodo === 'SIN_MOVIMIENTO').length}</b></div>${x === 'P' ? `<div><span>Manuales</span><b>${ps.filter(p => p.metodo === 'MANUAL').length}</b></div>` : ''}<div><span>Con alerta</span><b>${ps.filter(p => p.alerta).length}</b></div></div>
+    ${falt.length ? `<p class="aviso warn" style="margin:0">Faltan ${falt.length}: ${resumenFaltan(falt)}.</p>` : `<p class="aviso ok" style="margin:0">${x === 'P' ? 'Todo pesado' : 'Todo contado'} ✔ Ya quedó guardado: si llega un pedido, atiéndalo y siga después.</p>`}
+    ${conBase.length ? `<button class="sec" id="eSM">Marcar ${conBase.length} como sin movimiento</button>` : ''}
+    <div class="row"><button class="big ok" id="eOk">Cerrar ${nom}${falt.length ? ' igual' : ''} y ${txtSig}</button><button class="sec" data-cerrar>${falt.length ? (x === 'P' ? 'Seguir pesando' : 'Seguir contando') : 'Volver'}</button></div>`);
+  const eSM = v.el.querySelector('#eSM');
+  if (eSM) eSM.onclick = async () => { v.el.remove(); if (await sinMovPendientes(conBase)) cerrarParte(x); };
+  v.el.querySelector('#eOk').onclick = async () => {
+    v.el.remove();
+    if (falt.length && !(await confirmar('¿Cerrar con faltantes?', `Quedan ${falt.length} sin ${x === 'P' ? 'pesar' : 'contar'}. Al terminar tendrá que explicar por qué en observaciones.`, { si: `Cerrar ${nom} igual`, no: 'Volver' }))) return cerrarParte(x);
+    cerradas()[x] = new Date().toISOString(); guardarActivo(); CC.tocarSesion();
+    aviso(`✔ ${x === 'P' ? 'Pesaje' : 'Conteo'} cerrado`, 'ok', 3000);
+    const u0 = sig === 'C' && P.u.find(r => !st.pesados[r.id]);
+    if (u0) { st.actual = u0.id; return irPesaje(); }   // sigue contando
+    irPesaje(); avanzar();
+  };
+}
+
+/** 3 · Efectivo: se cuenta y se envía de inmediato (en el servidor vale el último conteo de cada procedimiento). */
+function pasoEfectivo() {
+  if (document.querySelector('.modal')) return;
+  const e0 = st.efe && st.efe.proc === st.proc.id ? st.efe : null;
+  const v = ventana('3 · Efectivo en caja al ' + (st.proc.tipo === 'CIERRE' ? 'terminar' : 'empezar') + ' el turno', `
+    <p class="mut" style="margin:0">Cuente el dinero de la caja. Escriba el total de billetes y el total de monedas. Si no hay, escriba 0.</p>
+    <div class="row" style="gap:10px"><label style="flex:1;min-width:130px">Billetes: total en $<input id="eBil" inputmode="numeric" autocomplete="off" value="${e0 && e0.billetes !== null ? e0.billetes : ''}"></label>
+      <label style="flex:1;min-width:130px">Monedas: total en $<input id="eMon" inputmode="numeric" autocomplete="off" value="${e0 && e0.monedas !== null ? e0.monedas : ''}"></label></div>
+    <span class="mut" id="eTot"></span>
+    <div class="row"><button class="big ok" id="eGua">Guardar efectivo</button><button class="sec" id="eSin">Seguir sin contarlo</button><button class="sec" data-cerrar>Volver</button></div>`);
+  const tBil = v.el.querySelector('#eBil'), tMon = v.el.querySelector('#eMon');
+  const totEfe = () => { const b = CC.montoDe(tBil), m = CC.montoDe(tMon); v.el.querySelector('#eTot').innerHTML = b === null && m === null ? '' : `Total: <b>${CC.pesos((b || 0) + (m || 0))}</b>`; };
+  [tBil, tMon].forEach(i => { CC.campoMonto(i); i.addEventListener('input', totEfe); });
+  totEfe(); if (matchMedia('(min-width: 640px)').matches) tBil.focus();
+  const listo = () => { cerradas().E = new Date().toISOString(); guardarActivo(); CC.tocarSesion(); v.el.remove(); irPesaje(); terminar(); };
+  v.el.querySelector('#eSin').onclick = async () => {
+    v.el.remove();
+    if (!(await confirmar('¿Seguir sin contar el efectivo?', 'El efectivo quedará sin contar en este procedimiento.', { si: 'Seguir sin contarlo', no: 'Volver a contar' }))) return pasoEfectivo();
+    listo();
+  };
+  v.el.querySelector('#eGua').onclick = async () => {
+    const vacio = [tBil, tMon].filter(i => CC.montoDe(i) === null), nB = CC.montoDe(tBil), nM = CC.montoDe(tMon);
+    if (vacio.length) { vacio[0].focus(); return aviso(`Faltan ${vacio.length === 2 ? 'los billetes y las monedas' : vacio[0] === tBil ? 'los billetes' : 'las monedas'}. Si no hay, escriba 0.`, 'bad', 5000); }
+    // 0.18.0: los billetes chilenos suman miles exactos y las monedas de 10 en 10 (evita escribirlos al revés)
+    if (nB % 1000) { tBil.focus(); return aviso(`Billetes: ${CC.pesos(nB)} no puede ser, los billetes suman miles exactos. ¿Escribió las monedas en billetes?`, 'bad', 8000); }
+    if (nM % 10) { tMon.focus(); return aviso(`Monedas: ${CC.pesos(nM)} no puede ser, las monedas suman de 10 en 10. Revise el monto.`, 'bad', 8000); }
+    if (nM > 20000 && !(await confirmar('¿Tantas monedas?', `Escribió ${CC.pesos(nM)} en monedas y ${CC.pesos(nB)} en billetes. Revise que no estén al revés.`, { si: 'Está bien así', no: 'Corregir' }))) return tMon.focus();
+    st.efe = { proc: st.proc.id, billetes: nB, monedas: nM, hora: new Date().toISOString(), enviado: true };
+    encolar('caja_contar', { id: uuid(), procedimiento_id: st.proc.id, billetes: nB, monedas: nM, fecha_hora: st.efe.hora });
+    aviso(`✔ Efectivo guardado: ${CC.pesos(nB + nM)}`, 'ok', 3000);
+    listo();
+  };
+}
+
 /* ================= Término ================= */
 function terminar() {
   if (document.querySelector('.modal')) return;
@@ -633,6 +721,7 @@ function terminar() {
   const man = ps.filter(p => p.metodo === 'MANUAL').length, al = ps.filter(p => p.alerta), sm = ps.filter(p => p.metodo === 'SIN_MOVIMIENTO').length;
   const faltanConBase = faltan.filter(r => base(r));
   const min = Math.round((Date.now() - (st.proc.t0 || Date.now())) / 60000);
+  const efeOk = !!(st.efe && st.efe.proc === st.proc.id && st.efe.enviado);
   const v = ventana('Terminar ' + nombreProc(st.proc.tipo, st.proc.turno), `
     <div class="cuenta"><div><span>Registrados</span><b>${ps.length}/${recs().length}</b></div><div><span>Sin movimiento</span><b>${sm}</b></div><div><span>Manuales</span><b>${man}</b></div><div><span>Con alerta</span><b>${al.length}</b></div></div>
     ${faltanConBase.length ? `<div class="aviso" style="margin:0;display:grid;gap:8px"><span>Si ${faltanConBase.length === faltan.length ? 'los que faltan' : faltanConBase.length + ' de los que faltan'} <b>no se vendieron</b> desde el último pesaje, puede marcarlos sin pesar.</span>
@@ -642,47 +731,19 @@ function terminar() {
     ${faltan.length ? `<p class="aviso warn" style="margin:0">Faltan ${faltan.length}: ${resumenFaltan(faltan)}. Si nadie más los hará, indique el motivo en observaciones.</p>` : '<p class="aviso ok" style="margin:0">Todos los recipientes pesados ✔</p>'}
     ${al.length ? `<p class="mut" style="margin:0">Con alerta: ${al.map(p => esc((recs().find(r => r.id === p.recipiente_id) || {}).producto || p.recipiente_id)).join(', ')}</p>` : ''}
     <label>Observaciones${faltan.length ? ' (obligatorio)' : ' (opcional)'}<textarea id="tObs" placeholder="ej: se repuso almendras a mitad de turno">${esc(st.obs || '')}</textarea></label>
-    <div style="display:grid;gap:6px"><b>Efectivo en caja al ${st.proc.tipo === 'CIERRE' ? 'terminar' : 'empezar'} el turno</b>
-      <div class="row" style="gap:10px"><label style="flex:1;min-width:130px">Billetes: total en $<input id="tBil" inputmode="numeric" autocomplete="off" value="${st.efe && st.efe.proc === st.proc.id && st.efe.billetes !== null ? st.efe.billetes : ''}"></label>
-        <label style="flex:1;min-width:130px">Monedas: total en $<input id="tMon" inputmode="numeric" autocomplete="off" value="${st.efe && st.efe.proc === st.proc.id && st.efe.monedas !== null ? st.efe.monedas : ''}"></label></div>
-      <span class="mut" id="tTot"></span></div>
+    <div class="row spread aviso ${efeOk ? 'ok' : 'warn'}" style="margin:0"><span>Efectivo: ${efeOk ? `<b>${CC.pesos(st.efe.billetes + st.efe.monedas)}</b> ✔` : 'sin contar'}</span><button class="sec sm" id="tEfe">${efeOk ? 'Cambiar' : 'Contar ahora'}</button></div>
     <p class="mut" style="margin:0">Tiempo de esta sesión: ${min} min</p>
     <div class="row"><button class="big ok" id="tOk">Terminar procedimiento</button>${faltan.length ? '<button class="sec" data-cerrar>Seguir pesando</button>' : ''}</div>`);
-  const tBil = v.el.querySelector('#tBil'), tMon = v.el.querySelector('#tMon');
-  const totEfe = () => { const b = CC.montoDe(tBil), m = CC.montoDe(tMon); v.el.querySelector('#tTot').innerHTML = b === null && m === null ? '' : `Total: <b>${CC.pesos((b || 0) + (m || 0))}</b>`; return [b, m]; };
-  [tBil, tMon].forEach(i => { CC.campoMonto(i);
-    i.addEventListener('input', () => { const [b, m] = totEfe(); st.efe = b === null && m === null ? null : { proc: st.proc.id, billetes: b, monedas: m, hora: new Date().toISOString() }; }); });   // la hora del conteo es cuando se escribe
-  totEfe();
+  v.el.querySelector('#tEfe').onclick = () => { st.obs = v.el.querySelector('#tObs').value.trim(); v.el.remove(); pasoEfectivo(); };
   const tEnt = v.el.querySelector('#tEnt');
   if (tEnt) tEnt.onclick = () => { v.el.remove(); entregar(faltan.length, ps.length); };
   const tSM = v.el.querySelector('#tSM');
-  if (tSM) tSM.onclick = async () => {
-    v.el.remove();
-    if (!(await confirmar('¿Sin movimiento?', `Se repetirá el último contenido de ${faltanConBase.length} productos. Use esto solo si no hubo ventas de ellos.`, { si: 'Sí, no se vendieron' }))) return terminar();
-    let sinVenta = faltanConBase;
-    if (veVentas() && st.proc.tipo === 'CIERRE') {   // lo que aparece vendido en el CRM no se marca: hay que pesarlo
-      aviso('Revisando las ventas del CRM…', 'info', 2500);
-      const c = await pedirVendido(st.proc.turno);
-      if (c) marcarVendidos(c); else aviso('No se pudieron revisar las ventas: se marcan todos los que eligió', 'warn', 5000);
-      sinVenta = faltanConBase.filter(r => !esVendido(r.id));
-    }
-    if (sinVenta.length) sinMovimientoVarios(sinVenta);
-    const quedan = pendientes().filter(r => esVendido(r.id));
-    if (quedan.length) { aviso(`${quedan.length} con ventas en el CRM no se marcaron: péselos o cuéntelos`, 'warn', 7000); st.actual = quedan[0].id; pintarActual(); pintarLista(); return; }
-    terminar();
-  };
+  if (tSM) tSM.onclick = async () => { v.el.remove(); if (await sinMovPendientes(faltanConBase)) terminar(); };
   v.el.querySelector('#tOk').onclick = async e => {
     const obs = st.obs = v.el.querySelector('#tObs').value.trim();
     if (faltan.length && !obs) return aviso('Escriba por qué faltan recipientes', 'bad');
-    const vacio = [tBil, tMon].filter(i => CC.montoDe(i) === null), nB = CC.montoDe(tBil), nM = CC.montoDe(tMon);
-    // 0.18.0: los billetes chilenos suman miles exactos y las monedas de 10 en 10 (evita escribirlos al revés)
-    if (nB !== null && nB % 1000) { tBil.focus(); return aviso(`Billetes: ${CC.pesos(nB)} no puede ser, los billetes suman miles exactos. ¿Escribió las monedas en billetes?`, 'bad', 8000); }
-    if (nM !== null && nM % 10) { tMon.focus(); return aviso(`Monedas: ${CC.pesos(nM)} no puede ser, las monedas suman de 10 en 10. Revise el monto.`, 'bad', 8000); }
-    if (nM !== null && nM > 20000 && !(await confirmar('¿Tantas monedas?', `Escribió ${CC.pesos(nM)} en monedas y ${CC.pesos(nB || 0)} en billetes. Revise que no estén al revés.`, { si: 'Está bien así', no: 'Corregir' }))) return tMon.focus();
-    if (vacio.length === 1) { vacio[0].focus(); return aviso(`Faltan ${vacio[0] === tBil ? 'los billetes' : 'las monedas'}. Si no hay, escriba 0.`, 'bad', 5000); }
-    if (vacio.length) {
-      tBil.focus();
-      if (!(await confirmar('Falta el efectivo', 'Cuente el dinero de la caja y escriba cuánto hay en billetes y cuánto en monedas. Si no hay, escriba 0.', { si: 'Terminar sin contarlo', no: 'Volver' }))) return;
+    if (!efeOk && !cerradas().E) {   // terminó sin pasar por la etapa de efectivo
+      if (!(await confirmar('Falta el efectivo', 'Cuente el dinero de la caja antes de terminar.', { si: 'Terminar sin contarlo', no: 'Contar ahora' }))) { v.el.remove(); return pasoEfectivo(); }
     }
     if (st.proc.tipo !== 'CIERRE') return finalizar(obs);
     // Cierre: antes de terminar se compara con las ventas y el stock online. Si no se puede, el cierre sigue igual.
@@ -693,7 +754,7 @@ function terminar() {
     finalizar(obs, c || { disponible: false });
   };
   const finalizar = (obs, c) => {
-    if (st.efe && st.efe.proc === st.proc.id) encolar('caja_contar', { id: uuid(), procedimiento_id: st.proc.id, billetes: st.efe.billetes, monedas: st.efe.monedas, fecha_hora: st.efe.hora });
+    if (st.efe && st.efe.proc === st.proc.id && !st.efe.enviado) encolar('caja_contar', { id: uuid(), procedimiento_id: st.proc.id, billetes: st.efe.billetes, monedas: st.efe.monedas, fecha_hora: st.efe.hora });
     st.efe = null;
     encolar('procedimiento_terminar', { id: st.proc.id, observaciones: obs });
     localStorage.removeItem(K_ACTIVO);
