@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.20.0';
+var VERSION = '0.20.1';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -1269,7 +1269,8 @@ function accExportar_(req) {
 
 /** Nombre normalizado para comparar: minúsculas, sin tildes, sin espacios repetidos. */
 function normNombre_(s) {
-  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ]+/g, ' ').trim();
+  // 0.20.1: "Producto (regalo)" es el mismo producto entregado gratis: también sale del stock y cuenta como salida
+  return String(s || '').replace(/\s*\(\s*regalos?\s*\)\s*$/i, '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ]+/g, ' ').trim();
 }
 
 /** Parecido entre dos nombres (0 a 1), para sugerir a qué producto corresponde un nombre del CRM. */
