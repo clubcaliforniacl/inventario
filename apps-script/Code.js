@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.19.3';
+var VERSION = '0.20.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -254,6 +254,7 @@ var ACCIONES = {
   reposicion_anular: ['ADMIN', accReposicionAnular_],
   panel_datos: ['ADMIN', accPanelDatos_],
   bajo_stock: ['ADMIN', accBajoStock_, 'SIN_BLOQUEO'],   // 0.19.0
+  stock_ahora: ['ADMIN', accStockAhora_, 'SIN_BLOQUEO'],   // 0.20.0
   turnos_guardar: ['ADMIN', accTurnosGuardar_],
   // 0.12.0: contraste con el CRM. SIN_BLOQUEO: consultan el CRM fuera del bloqueo para no detener a las vendedoras.
   contraste_calcular: ['ADMIN', accContrasteCalcular_, 'SIN_BLOQUEO'],
@@ -1206,6 +1207,23 @@ function accBajoStock_(d, u) {
   var fuera = Object.keys(mins).map(function (k) { return mins[k]; }).filter(function (m) { return !usados[m.nombre] && m.minimo > 0 && m.visible && m.unidad === 'g' && m.stock <= m.minimo; })
     .map(function (m) { return { nombre_crm: m.nombre, minimo: m.minimo, stock_crm: r2(m.stock), unidad: 'g' }; });
   return { disponible: true, leido: iso_(new Date()), filas: filas, fuera: fuera };
+}
+
+/** 0.20.0: stock actual del CRM por recipiente (para el procedimiento en curso en Inventario por día). Solo lectura. */
+function accStockAhora_(d, u) {
+  var suc = d.sucursal_id;
+  if (!suc) throw error_('Elija una sucursal');
+  if (!crmListo_() || typeof crmStockSucursal_ !== 'function') return { disponible: false };
+  var st = crmStockSucursal_(suc), porClave = {}, grupos = {}, out = {};
+  Object.keys(st).forEach(function (n) { var k = normNombre_(n); porClave[k] = { nombre: n, stock: (porClave[k] ? porClave[k].stock : 0) + Number(st[n]) }; });
+  tabla_('Recipientes').filter(function (r) { return r.sucursal_id === suc; }).forEach(function (r) {
+    var m = null; clavesCrm_(r).some(function (k) { m = porClave[k]; return !!m; });
+    if (!m) return;
+    (grupos[m.nombre] = grupos[m.nombre] || []).push(r.id);
+    out[r.id] = { stock: Math.round(m.stock * 1000) / 1000, nombre: m.nombre };
+  });
+  Object.keys(out).forEach(function (id) { out[id].recipientes = grupos[out[id].nombre].join(','); });
+  return { disponible: true, hora: iso_(new Date()), recipientes: out };
 }
 
 function accTurnosGuardar_(d, u) {

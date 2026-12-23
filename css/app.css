@@ -139,5 +139,7 @@ td.num{white-space:nowrap}
 .difcrm{display:grid;gap:4px;border:1px solid #e3e5ea;border-radius:12px;padding:10px 12px;font-size:15px}
 .crm-l{display:block;font-size:12px;font-weight:400;color:var(--mut);white-space:nowrap}
 .crm-l.dif{color:#7a4a00;font-weight:600}
+.td-ent{background:#f6f7f9;font-size:12px;line-height:1.35;white-space:nowrap;border-left:1px dashed var(--line);border-right:1px dashed var(--line)}
+.td-ent .neg{font-size:12px}
 /* Resumen de movimientos (0.17.0) */
 .res td.num,.res th.num{text-align:right;white-space:nowrap}.res tr.rev td{background:#fff5df!important}.res tfoot td{font-weight:700;border-top:2px solid var(--line)}
