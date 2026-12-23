@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.20.2';
+var VERSION = '0.20.3';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -85,7 +85,7 @@ var INICIO_OFICIAL = '2026-12-22';   // martes 22 (decisión de administración,
 var INICIO_MOV_CRM = '2026-12-20';   // las entradas y salidas del CRM se pueden aprobar desde antes, también en la prueba
 
 /** 0.14.0: únicos usuarios (id en Trabajadoras) que ven "Vendido en este turno". No basta el rol ADMIN. */
-var VENTAS_TURNO_USUARIOS = ['TD602D5'];
+var VENTAS_TURNO_USUARIOS = ['TD602D5', 'TEAC528'];   // 0.20.3: Felipe y Christine
 /** 0.15.0: únicos usuarios que aprueban las entradas y salidas de stock del CRM. */
 var APRUEBAN_CRM_USUARIOS = ['TD602D5'];
 /** 0.16.0: únicos usuarios que ven el efectivo y registran retiros. */

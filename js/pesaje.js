@@ -93,7 +93,7 @@ async function iniciar() {
       (e.pesajes || []).forEach(p => { if (p.procedimiento_id === act.proc.id && !(act.pesados || {})[p.recipiente_id]) (act.pesados = act.pesados || {})[p.recipiente_id] = Object.assign({ enviado: true }, p); });
       Object.keys(act.pesados || {}).forEach(k => { if (act.pesados[k].procedimiento_id && act.pesados[k].procedimiento_id !== act.proc.id) delete act.pesados[k]; });
     } catch (e) { /* sin internet: se continúa */ }
-    st.proc = act.proc; st.pesados = act.pesados || {}; st.est = act.est; st.efe = act.efe || null;
+    st.proc = act.proc; st.pesados = act.pesados || {}; st.est = act.est; st.efe = act.efe || null; st.vend = act.vend || null; st.soloVend = !!act.soloVend;
     aviso('Continuando el procedimiento que quedó abierto', 'warn');
     return irPesaje();
   }
@@ -206,7 +206,7 @@ async function comenzar(s) {
 }
 
 /* ================= Pesaje ================= */
-function guardarActivo() { if (st.proc && st.vista !== 'fin') jset(K_ACTIVO, { proc: st.proc, pesados: st.pesados, est: st.est, efe: st.efe && st.efe.proc === st.proc.id ? st.efe : null }); }   // 0.18.1: no tras terminar (los envíos atrasados lo reabrían)
+function guardarActivo() { if (st.proc && st.vista !== 'fin') jset(K_ACTIVO, { proc: st.proc, pesados: st.pesados, est: st.est, efe: st.efe && st.efe.proc === st.proc.id ? st.efe : null, vend: st.vend && st.vend.proc === st.proc.id ? st.vend : null, soloVend: !!st.soloVend }); }   // 0.18.1: no tras terminar (los envíos atrasados lo reabrían)
 const recs = () => st.est.recipientes;
 const pendientes = () => recs().filter(r => !st.pesados[r.id]);
 /** Parte 1: lo que se pesa (p). Parte 2: lo que se cuenta (u). */
@@ -227,6 +227,7 @@ function avanzar() {
 function siguiente(desde) {
   const l = recs(), i0 = l.findIndex(r => r.id === desde);
   const v = l.find(r => !st.pesados[r.id] && esVendido(r.id)); if (v) return v.id;   // revisando lo vendido: eso va primero
+  if (soloVend()) return null;   // 0.20.2: en «solo lo vendido» no salta al resto
   for (let k = 1; k <= l.length; k++) { const r = l[(i0 + k) % l.length]; if (!st.pesados[r.id]) return r.id; }
   return null;
 }
@@ -279,6 +280,7 @@ function irPesaje() {
   st.vista = 'pesaje';
   pantallaEncendida(true);
   st.actual = st.actual && recs().some(r => r.id === st.actual) ? st.actual : (pendientes()[0] || recs()[0]).id;
+  if (soloVend() && !esVendido(st.actual)) st.actual = (recs().find(r => esVendido(r.id) && !st.pesados[r.id]) || recs().find(r => esVendido(r.id))).id;   // 0.20.2
   guardarActivo();
   // La verificación de cero solo hace falta si queda algo por pesar (quien continúa solo a contar no usa la balanza)
   if (!st.ceroOk && partes().p.some(r => !st.pesados[r.id])) return pantallaCero();
@@ -300,8 +302,11 @@ function irPesaje() {
 function pintarLista() {
   const l = $('#lista'); if (!l) return;
   let cat = null, parte = null;
-  const dos = partes().u.length > 0;
-  l.innerHTML = recs().map(r => {
+  const dos = partes().u.length > 0, sv = soloVend(), nv = recs().filter(r => esVendido(r.id));
+  const barra = st.vend && st.proc && st.vend.proc === st.proc.id ? `<div class="aviso ${sv ? 'ok' : ''}" style="margin:0 0 8px;display:grid;gap:6px;font-size:14px">${sv
+    ? `<span><b>Solo lo vendido</b> en este turno: ${nv.filter(r => st.pesados[r.id]).length} de ${nv.length} listos</span><button class="sec sm" id="lVer">Ver todos los productos</button>`
+    : `<span>Se muestran todos los productos</span><button class="sec sm" id="lSolo">Volver a solo lo vendido</button>`}</div>` : '';
+  l.innerHTML = barra + recs().filter(r => !sv || esVendido(r.id)).map(r => {
     const p = st.pesados[r.id];
     let cab = '';
     if (dos && esU(r) !== parte) { parte = esU(r); cat = null; cab = `<h3 class="parte">${parte ? '2 · Contar unidades' : '1 · Pesar con balanza'}</h3>`; }
@@ -309,6 +314,8 @@ function pintarLista() {
     return cab + `<button data-id="${esc(r.id)}" class="${r.id === st.actual ? 'act' : ''} ${p ? (p.alerta ? 'al' : 'ok') : ''}">
       <span class="ic">${p ? (p.alerta ? '!' : p.metodo === 'SIN_MOVIMIENTO' ? '=' : '✔') : ''}</span><span><b>${esc(r.producto)}</b> <span class="mut" style="font-size:12px">${esc(r.id)}${esVendido(r.id) ? ' · <b>vendido</b>' : ''}</span></span><small>${p ? cant(p.neto_g, esU(r), 1) : esU(r) ? 'contar' : ''}</small></button>`;
   }).join('');
+  if ($('#lVer')) $('#lVer').onclick = e => { e.stopPropagation(); st.soloVend = false; guardarActivo(); pintarLista(); };
+  if ($('#lSolo')) $('#lSolo').onclick = e => { e.stopPropagation(); st.soloVend = true; guardarActivo(); const v = recs().find(r => esVendido(r.id) && !st.pesados[r.id]); if (v) st.actual = v.id; pintarActual(); pintarLista(); };
   const n = recs().length - pendientes().length, P = partes(), hechos = l => l.filter(r => st.pesados[r.id]).length;
   $('#prog').textContent = P.u.length ? `1) Pesados ${hechos(P.p)} de ${P.p.length} · 2) Contados ${hechos(P.u)} de ${P.u.length}` : `${n} de ${recs().length} registrados`;
   $('#barra').style.width = (100 * n / recs().length) + '%';
@@ -445,8 +452,8 @@ function registrar(r, d, corr) {
   aviso(`${r.producto} · ${cant(calc.neto, esU(r))} ✔`, 'ok', 1800);
   st.actual = siguiente(r.id) || r.id;
   pintarActual(); pintarLista();
+  if (esVendido(r.id) && pendientes().length && !pendientes().some(x => esVendido(x.id))) return setTimeout(finVendido, 600);   // 0.20.2
   if ((et === 'P' && hecho(P.p)) || (et === 'C' && hecho(P.u)) || !pendientes().length) return setTimeout(avanzar, 600);
-  if (esVendido(r.id) && !pendientes().some(x => esVendido(x.id))) { aviso('✔ Todo lo vendido está registrado. El resto: siga pesando o márquelo sin movimiento.', 'ok', 6000); setTimeout(terminar, 600); }
 }
 
 /** "Sin movimiento": el producto no se vendió desde el último pesaje; se repite su contenido (el servidor lo recalcula). */
@@ -561,6 +568,30 @@ function resumenFaltan(faltan) {
 const veVentas = () => !!st.user && ((CC.catalogo && CC.catalogo.ventas_turno) || []).includes(st.user.id);
 const esVendido = id => !!(st.vend && st.proc && st.vend.proc === st.proc.id && st.vend.ids.includes(id));
 const marcarVendidos = c => { st.vend = { proc: st.proc.id, ids: c.filas.flatMap(f => f.recipientes) }; };
+/** 0.20.2: «Revisar primero lo vendido»: la lista muestra solo lo vendido y pasa de uno a otro sin volver a abrir la ventana. */
+const soloVend = () => !!(st.soloVend && st.vend && st.proc && st.vend.proc === st.proc.id);
+function finVendido() {
+  if (document.querySelector('.modal')) return;
+  const resto = pendientes().filter(r => !esVendido(r.id)), conBase = resto.filter(r => base(r)), sinBase = resto.filter(r => !base(r));
+  const v = ventana('✔ Todo lo vendido está registrado', `
+    <p class="aviso ok" style="margin:0">Ya pesó o contó los ${recs().filter(r => esVendido(r.id)).length} productos vendidos en este turno.</p>
+    <p style="margin:0">Quedan ${resto.length} sin revisar: ${resumenFaltan(resto)}.</p>
+    ${sinBase.length ? `<p class="aviso warn" style="margin:0">${sinBase.length} no tienen registro anterior y hay que pesarlos o contarlos: ${esc(sinBase.map(r => r.producto).join(', '))}.</p>` : ''}
+    ${conBase.length ? `<button class="big ok" id="fvSM">Marcar los otros ${conBase.length} sin movimiento y seguir</button>` : ''}
+    <button class="${conBase.length ? 'sec' : 'big ok'}" id="fvVer">Revisar el resto de los productos</button>
+    <button class="sec" data-cerrar>Volver</button>`);
+  v.el.querySelector('#fvVer').onclick = () => { v.el.remove(); st.soloVend = false; guardarActivo(); st.actual = (resto[0] || recs()[0]).id; irPesaje(); };
+  const sm = v.el.querySelector('#fvSM');
+  if (sm) sm.onclick = async () => {
+    v.el.remove();
+    if (!(await sinMovPendientes(conBase))) return;   // apareció una venta nueva: queda marcada como vendida para pesarla
+    const P = partes(), hecho = l => l.every(x => st.pesados[x.id]), t = new Date().toISOString();
+    if (hecho(P.p)) cerradas().P = cerradas().P || t;
+    if (hecho(P.u)) cerradas().C = cerradas().C || t;
+    if (pendientes().length) { st.soloVend = false; guardarActivo(); st.actual = pendientes()[0].id; aviso('Falta pesar o contar los que no tienen registro anterior', 'warn', 6000); return irPesaje(); }
+    st.soloVend = false; guardarActivo(); irPesaje(); avanzar();
+  };
+}
 async function pedirVendido(turno) {
   try { const c = await Promise.race([llamar('ventas_turno', { sucursal_id: st.suc, turno: turno || '' }), espera(40000).then(() => null)]); return c && c.disponible ? c : null; }
   catch (e) { return null; }
@@ -592,7 +623,7 @@ async function verVendido(turno) {
     C.querySelector('[data-act]').onclick = () => cargar(c.turno);
     C.querySelectorAll('[data-ir]').forEach(b => b.onclick = () => { st.actual = b.dataset.ir; v.cerrar(); pintarActual(); pintarLista(); });
     const pri = C.querySelector('[data-pri]');
-    if (pri) pri.onclick = () => { marcarVendidos(c); st.actual = siguiente(st.actual) || st.actual; v.cerrar(); pintarActual(); pintarLista(); };
+    if (pri) pri.onclick = () => { marcarVendidos(c); st.soloVend = true; guardarActivo(); st.actual = siguiente(st.actual) || st.actual; v.cerrar(); pintarActual(); pintarLista(); };
   };
   cargar(turno);
 }
