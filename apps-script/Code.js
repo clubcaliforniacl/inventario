@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.20.3';
+var VERSION = '0.20.4';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -811,6 +811,8 @@ function accCajaVer_(d, u) {
     var f = fechaOp_(c.t);
     if (f < r.desde || f > r.hasta) return;
     var p = procs[c.procedimiento_id] || {}, x = i ? paso(conteos[i - 1], c.t) : { habia: null, entro: null, pendiente: 0, salio: null, deberia: null };
+    // 0.20.4: días ya revisados por administración (fecha en el archivo privado): el conteo queda cuadrado, sin diferencia ni castigo
+    if (i && typeof CAJA_REVISADO_HASTA_ !== 'undefined' && f <= CAJA_REVISADO_HASTA_) x.deberia = c.monto;
     filas.push(Object.assign(x, { id: c.id, fecha: iso_(c.t), dia: f, tipo: p.tipo || '', turno: p.turno || '', trabajadora_id: c.trabajadora_id, contado: c.monto, billetes: Number(c.billetes) || 0, monedas: Number(c.monedas) || 0,
       primero: !i, diferencia: x.deberia === null ? null : c.monto - x.deberia, corregido: c.motivo || '' }));
   });
