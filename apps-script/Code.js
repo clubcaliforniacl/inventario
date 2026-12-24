@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.20.4';
+var VERSION = '0.20.5';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -90,6 +90,9 @@ var VENTAS_TURNO_USUARIOS = ['TD602D5', 'TEAC528'];   // 0.20.3: Felipe y Christ
 var APRUEBAN_CRM_USUARIOS = ['TD602D5'];
 /** 0.16.0: únicos usuarios que ven el efectivo y registran retiros. */
 var CAJA_USUARIOS = ['TD602D5'];
+// 0.20.5: ven el efectivo sin poder cambiarlo, con los datos cortados a las 22:30 del último día cerrado (Daniel)
+var CAJA_LECTURA = ['TAE3C83'];
+var CAJA_CORTE_HORA = '22:30';
 /** 0.18.0: quiénes pueden borrar un procedimiento hecho por error (solo el último de cada sucursal). */
 var BORRA_PROC_USUARIOS = ['TD602D5'];
 /** Aprobación automática antes de los cierres (decisión de administración). Día de turno único: cierra a las 17:00. */
@@ -755,7 +758,13 @@ function accProcEntregar_(d, u) {
 
 /* ====================== Efectivo en caja (0.16.0) ====================== */
 
-function exigirCaja_(u) { if (CAJA_USUARIOS.indexOf(u.id) < 0) throw error_('Su usuario no puede ver el efectivo', 'PERMISO'); }
+function exigirCaja_(u, ver) { if (CAJA_USUARIOS.indexOf(u.id) < 0 && !(ver && CAJA_LECTURA.indexOf(u.id) >= 0)) throw error_('Su usuario no puede ver el efectivo', 'PERMISO'); }
+/** 0.20.5: último corte de las 22:30 (hora de Chile) que ya pasó */
+function cajaCorte_(ahora) {
+  var off = Date.parse(iso_(ahora) + 'Z') - Math.floor(ahora.getTime() / 1000) * 1000;   // diferencia de la hora local con UTC
+  var c = new Date(Date.parse(fechaOp_(ahora) + 'T' + CAJA_CORTE_HORA + ':00Z') - off);
+  return c > ahora ? new Date(c.getTime() - 864e5) : c;
+}
 function montoCaja_(x, minimo) {
   var n = Number(x);
   if (x === '' || x === null || x === undefined || !isFinite(n) || Math.round(n) !== n || n < minimo || n > 100000000) throw error_('Monto inválido');
@@ -788,8 +797,9 @@ function cajaVigente_(suc) {
  * Se calcula al momento, así un retiro anotado al día siguiente con su hora real corrige solo el conteo que corresponde.
  */
 function accCajaVer_(d, u) {
-  exigirCaja_(u); exigirSucursal_(u, d.sucursal_id);
-  var r = rangoFechas_(d), todo = cajaVigente_(d.sucursal_id), procs = {}, prueba = r.hasta < INICIO_OFICIAL;
+  exigirCaja_(u, true); exigirSucursal_(u, d.sucursal_id);
+  var corte = CAJA_USUARIOS.indexOf(u.id) < 0 ? cajaCorte_(new Date()) : null;   // 0.20.5: solo lectura → datos hasta el corte
+  var r = rangoFechas_(d), todo = cajaVigente_(d.sucursal_id).filter(function (c) { return !corte || c.t <= corte; }), procs = {}, prueba = r.hasta < INICIO_OFICIAL;
   var vig = todo.filter(function (c) { return (fechaOp_(c.t) < INICIO_OFICIAL) === prueba; });   // la prueba no se encadena con lo oficial
   var conteos = vig.filter(function (c) { return c.tipo === 'CONTEO'; }), retiros = vig.filter(function (c) { return c.tipo === 'RETIRO'; });
   tabla_('Procedimientos').forEach(function (p) { procs[p.id] = p; });
@@ -797,6 +807,7 @@ function accCajaVer_(d, u) {
   var inicio = previo || conteos[0], ventas = null, aviso = '';
   if (inicio) {
     if (crmListo_() && typeof crmEfectivo_ === 'function') { try { ventas = crmEfectivo_(d.sucursal_id, inicio.t); } catch (e) { aviso = e.message; } }
+    if (ventas && corte) ventas = ventas.filter(function (v) { return (v.t || v.fecha) <= corte; });
     else aviso = 'El CRM no está conectado';
   }
   var entre = function (xs, a, b) { return xs.reduce(function (s, x) { var t = x.t || x.fecha; return t > a && (!b || t <= b) ? s + x.monto : s; }, 0); };
@@ -821,9 +832,9 @@ function accCajaVer_(d, u) {
   var con = {}; conteos.forEach(function (c) { con[c.procedimiento_id] = true; });
   var sin = inicio ? Object.keys(procs).map(function (k) { return procs[k]; }).filter(function (p) {
     var f = fechaTxt_(p.fecha_operacional);
-    return p.sucursal_id === d.sucursal_id && p.estado !== 'EN_CURSO' && !p.traspaso_de && !con[p.id] && f >= r.desde && f <= r.hasta && new Date(p.fin) > conteos[0].t;
+    return p.sucursal_id === d.sucursal_id && p.estado !== 'EN_CURSO' && !p.traspaso_de && !con[p.id] && f >= r.desde && f <= r.hasta && new Date(p.fin) > conteos[0].t && (!corte || new Date(p.fin) <= corte);
   }).map(function (p) { return { dia: fechaTxt_(p.fecha_operacional), tipo: p.tipo, turno: p.turno }; }) : [];
-  return { conteos: filas, sin_conteo: sin, aviso: aviso, ahora: ultimo ? paso(ultimo, null) : null, ultimo_cierre: cierre ? iso_(cierre.t) : '',
+  return { conteos: filas, sin_conteo: sin, aviso: aviso, ahora: ultimo ? paso(ultimo, corte) : null, ultimo_cierre: cierre ? iso_(cierre.t) : '', corte: corte ? iso_(corte) : '',
     retiros: retiros.filter(function (c) { var f = fechaOp_(c.t); return f >= r.desde && f <= r.hasta; })
       .map(function (c) { return { id: c.id, fecha: iso_(c.t), dia: fechaOp_(c.t), monto: c.monto, retirado_por: c.retirado_por, observacion: c.observacion, registrado: iso_(new Date(c.registrado)) }; }) };
 }
@@ -1160,7 +1171,8 @@ function accPanelDatos_(d, u) {
     sucs.forEach(function (s) { secuenciaDia_(s.id, f).forEach(function (x) { esperado.push({ fecha: f, sucursal_id: s.id, tipo: x[0], turno: x[1] }); }); });
   }
   return {
-    ve_caja: !!u && CAJA_USUARIOS.indexOf(u.id) >= 0,   // 0.16.0
+    ve_caja: !!u && (CAJA_USUARIOS.indexOf(u.id) >= 0 || CAJA_LECTURA.indexOf(u.id) >= 0),   // 0.16.0
+    caja_lectura: !!u && CAJA_USUARIOS.indexOf(u.id) < 0 && CAJA_LECTURA.indexOf(u.id) >= 0,   // 0.20.5
     borra_proc: !!u && BORRA_PROC_USUARIOS.indexOf(u.id) >= 0,   // 0.18.0
     aprueba_crm: !!u && APRUEBAN_CRM_USUARIOS.indexOf(u.id) >= 0 && crmListo_(),   // 0.15.0
     piloto: piloto, rango: r, hoy: fechaOp_(new Date()), config: config_(), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,

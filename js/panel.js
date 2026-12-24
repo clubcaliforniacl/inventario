@@ -888,7 +888,7 @@ function vResumen(v) {
 function armarImpresion(titulo, cuerpo, R) {
   let z = $('#impresion'); if (!z) { z = document.createElement('div'); z.id = 'impresion'; document.body.appendChild(z); }
   const quien = R.desde === R.hasta ? R.responsables.map(p => `${proc(p.tipo, p.turno)}: ${esc(p.nombre)}${p.estado === 'INCOMPLETO' ? ' (incompleto)' : p.estado === 'EN_CURSO' ? ' (en curso)' : ''}`).join(' · ') : `${R.dias.length} ${R.dias.length === 1 ? 'día' : 'días'} con registros`;
-  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.20.3" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
+  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.20.4" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
   return z.querySelector('img');
 }
 function vCaja(v) {
@@ -922,9 +922,11 @@ function vCaja(v) {
     { h: 'Contado', num: 1, v: c => `<b>${$$(c.contado)}</b><br><span class="mut">${$$(c.billetes)} billetes<br>${$$(c.monedas)} monedas</span>` }, { h: 'Diferencia', v: c => c.primero ? '<span class="mut">Primer conteo</span>' : dif(c.diferencia) },
     { h: 'Merma del turno', v: c => { if (c.tipo !== 'CIERRE') return ''; const t = TMc.find(y => y.fecha === c.dia && (y.per === 'DIA' || y.per === c.turno)); return t ? `${veredicto(t)}<br><span class="mut">${textoMerma(t)}</span>` : '<span class="mut">sin comparar</span>'; } }, { h: '', v: c => `<button class="sec sm" data-cor="${esc(c.id)}">Corregir</button>` }];
   const cRet = [{ h: 'Cuándo se sacó', v: m => fecha(m.fecha) }, { h: 'Monto', num: 1, v: m => `<b>${$$(m.monto)}</b>` }, { h: 'Quién lo sacó', v: m => esc(nomT(m.retirado_por)) }, { h: 'Nota', v: m => esc(m.observacion) }, { h: 'Anotado', v: m => `<span class="mut">${fecha(m.registrado)}</span>` }, { h: '', v: m => `<button class="sec sm" data-aret="${esc(m.id)}">Anular</button>` }];
-  const A = R.ahora;
-  v.innerHTML = barraSub(v, 'Efectivo', '<button class="sec sm" id="cjAct">Actualizar</button><button class="sm" id="cjRet">Registrar retiro</button>', true)
-    + '<p class="mut" style="margin:0 0 10px">Solo usted ve esta pestaña. Debería haber = conteo anterior + ventas en efectivo <b>pagadas</b> en el CRM − retiros. Las ventas en efectivo que en el CRM siguen <b>pendiente de pago</b> no se suman: aparecen aparte, debajo de «Entró».</p>'
+  const A = R.ahora, LEC = !!D.caja_lectura;   // 0.20.4: solo lectura (Daniel): sin botones y con datos hasta las 22:30
+  if (LEC) { cCon.pop(); cRet.pop(); }
+  v.innerHTML = barraSub(v, 'Efectivo', '<button class="sec sm" id="cjAct">Actualizar</button>' + (LEC ? '' : '<button class="sm" id="cjRet">Registrar retiro</button>'), true)
+    + (LEC ? `<p class="aviso" style="margin:0 0 10px">Resultado al <b>${R.corte ? fecha(R.corte) : '—'}</b>. Se actualiza todos los días a las 22:30.</p>` : '')
+    + '<p class="mut" style="margin:0 0 10px">' + (LEC ? '' : 'Solo usted ve esta pestaña. ') + 'Debería haber = conteo anterior + ventas en efectivo <b>pagadas</b> en el CRM − retiros. Las ventas en efectivo que en el CRM siguen <b>pendiente de pago</b> no se suman: aparecen aparte, debajo de «Entró».</p>'
     + (R.aviso ? `<p class="aviso warn">No se pudieron leer las ventas del CRM: ${esc(R.aviso)}</p>` : '')
     + (A ? `<div class="cuenta" style="margin-bottom:12px"><div><span>Último conteo</span><b>${$$(A.habia)}</b></div><div><span>Entró después</span><b>${val(A.entro)}</b>${A.pendiente ? `<span class="mut">+ ${$$(A.pendiente)} pendiente de pago</span>` : ''}</div><div><span>Retiros después</span><b>${$$(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${val(A.deberia)}</b></div></div>`
       : '<p class="aviso">Todavía no hay conteos. El primero aparecerá cuando alguien termine una apertura o un cierre y escriba el efectivo.</p>')
@@ -934,6 +936,7 @@ function vCaja(v) {
     + '<h3 style="margin:16px 0 8px">Retiros</h3>' + (retiros.length ? tabla(cRet, retiros) : '<p class="mut">Sin retiros en estas fechas.</p>');
   $('#cjAct').onclick = releer; $('#btnCsv').onclick = () => descargarCSV('efectivo_' + suc, cDia, dias);
   const enviar = async (b, acc, datos, w, ok) => { b.disabled = true; try { await llamar(acc, datos); w.cerrar(); aviso(ok, 'ok'); releer(); } catch (e) { b.disabled = false; aviso(e.message, 'bad', 7000); } };
+  if (LEC) return;
   $('#cjRet').onclick = () => {
     const id = crypto.randomUUID(), uc = R.ultimo_cierre;
     const w = CC.ventana('Registrar retiro', `<label>Monto que sacó<input id="rtM" inputmode="numeric" autocomplete="off" placeholder="$0"></label>
@@ -1204,7 +1207,7 @@ function vHoy(v, x) {
       { h: 'Merma', num: 1, v: t => t.sinComparar ? '<span class="mut">sin comparar</span>' : textoMerma(t) }], ult)
       : '<p class="mut">Sin turnos en estas fechas.</p>'}
     <h3 class="inv-h" style="margin-top:20px">Bajo stock</h3>${bajo}
-    ${D.ve_caja ? `<h3 class="inv-h" style="margin-top:20px">Efectivo <span class="mut">(solo usted)</span></h3>${A ? `<div class="cuenta"><div><span>Último conteo</span><b>${CC.pesos(A.habia)}</b></div><div><span>Entró después</span><b>${A.entro === null ? '—' : CC.pesos(A.entro)}</b></div><div><span>Retiros después</span><b>${CC.pesos(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${A.deberia === null ? '—' : CC.pesos(A.deberia)}</b></div></div>` : R ? '<p class="mut">Sin conteos.</p>' : '<p class="mut">Leyendo…</p>'}` : ''}`;
+    ${D.ve_caja ? `<h3 class="inv-h" style="margin-top:20px">Efectivo <span class="mut">${D.caja_lectura ? '(al corte de las 22:30)' : '(solo usted)'}</span></h3>${A ? `<div class="cuenta"><div><span>Último conteo</span><b>${CC.pesos(A.habia)}</b></div><div><span>Entró después</span><b>${A.entro === null ? '—' : CC.pesos(A.entro)}</b></div><div><span>Retiros después</span><b>${CC.pesos(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${A.deberia === null ? '—' : CC.pesos(A.deberia)}</b></div></div>` : R ? '<p class="mut">Sin conteos.</p>' : '<p class="mut">Leyendo…</p>'}` : ''}`;
   $('#hoyAct').onclick = () => { st.caja = null; st.bajo = null; cargar(); };
   v.querySelectorAll('[data-ir]').forEach(a => { a.onclick = e => { e.preventDefault(); irA(a.dataset.ir); }; });
   conectarAlertas(v, L);
@@ -1228,7 +1231,7 @@ function vTurnosMerma(v) {
     .concat([{ h: '', v: t => `<button class="sec sm" data-ver="${esc(t.k)}">Ver e imprimir</button>` }]);
   const fb = (k, txt) => `<button class="sm ${filtro === k ? '' : 'sec'}" data-gf="${k}">${txt}</button>`;
   v.innerHTML = barraSub(v, 'Turnos', '', true) + `
-    <p class="mut" style="margin-top:0"><b>Resultado del turno</b>, con una nota para cada parte: <b>Pesaje</b> (cepas en gramos): Mal si la merma pasa lo aceptado; con observaciones si hubo alertas, escritos a mano, muchas «sin movimiento» o diferencias con el CRM al pesar. <b>Conteo</b> (por unidades): Mal si falta alguna unidad; con observaciones si hubo alertas o diferencias con el CRM al contar. En las dos cuenta Mal si quedó sin terminar o falta la apertura o el cierre, y con observaciones si quedó incompleto. <b>Global</b> = la peor de las dos.${D.ve_caja ? ` <b>Efectivo</b> va aparte y no cambia el global: Mal si faltan más de ${CC.pesos(CAJA_TOL)}.` : ''} <b>Merma</b>: lo que falta sin venta; por cepa no se cuenta hasta ${g(mg, 1)} g (balanza) y el turno acepta hasta el ${g(pct, 1)} % de lo vendido.${D.ve_caja ? ' Lo del efectivo solo lo ve usted.' : ''}</p>
+    <p class="mut" style="margin-top:0"><b>Resultado del turno</b>, con una nota para cada parte: <b>Pesaje</b> (cepas en gramos): Mal si la merma pasa lo aceptado; con observaciones si hubo alertas, escritos a mano, muchas «sin movimiento» o diferencias con el CRM al pesar. <b>Conteo</b> (por unidades): Mal si falta alguna unidad; con observaciones si hubo alertas o diferencias con el CRM al contar. En las dos cuenta Mal si quedó sin terminar o falta la apertura o el cierre, y con observaciones si quedó incompleto. <b>Global</b> = la peor de las dos.${D.ve_caja ? ` <b>Efectivo</b> va aparte y no cambia el global: Mal si faltan más de ${CC.pesos(CAJA_TOL)}.` : ''} <b>Merma</b>: lo que falta sin venta; por cepa no se cuenta hasta ${g(mg, 1)} g (balanza) y el turno acepta hasta el ${g(pct, 1)} % de lo vendido.${D.ve_caja && !D.caja_lectura ? ' Lo del efectivo solo lo ve usted.' : ''}</p>
     ${faltan.length ? `<p class="aviso warn">Merma sin comparar con el CRM: ${faltan.map(f => `${esc(diaTxt(f))} <button class="sm" data-calc="${f}">Calcular</button>`).join(' ')}</p>` : ''}
     <div class="kpis" style="margin-bottom:12px"><div class="kpi"><span>Bien</span><b class="pos">${n('BIEN')}</b><small>de ${TG.length - n('PEND')} turnos terminados</small></div>
       <div class="kpi"><span>Con observaciones</span><b>${n('OBS')}</b><small>errores menores</small></div>
