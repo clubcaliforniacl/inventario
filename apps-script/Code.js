@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.20.5';
+var VERSION = '0.20.6';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -469,13 +469,15 @@ function accTrabajadoraGuardar_(d, u) {
 
 /* ====================== Procedimientos y pesajes (etapa 6) ====================== */
 
+// 0.20.6: días especiales (feriados) con otro horario que el de su día de la semana: 'SUCURSAL|AAAA-MM-DD': 'UNICO' | 'AM+PM' | 'NINGUNO'
+var TURNOS_FECHA = { 'VIT|2026-12-24': 'UNICO' };
 var FILAS_RECIENTES = 6000; // los procedimientos en curso y sus pesajes están siempre entre las últimas filas
 
 function secuenciaDia_(sucursal_id, fecha) {
   var p = fecha.split('-').map(Number);
   var dia = ((new Date(Date.UTC(p[0], p[1] - 1, p[2])).getUTCDay() + 6) % 7) + 1; // 1=lunes … 7=domingo
   var t = tabla_('Turnos').filter(function (x) { return x.sucursal_id === sucursal_id && Number(x.dia_semana) === dia; })[0];
-  var modo = t ? String(t.turnos) : 'AM+PM';
+  var modo = TURNOS_FECHA[sucursal_id + '|' + fecha] || (t ? String(t.turnos) : 'AM+PM');
   if (modo === 'NINGUNO') return [];
   return modo === 'UNICO' ? [['APERTURA', 'UNICO'], ['CIERRE', 'UNICO']]
     : [['APERTURA', 'AM'], ['CIERRE', 'AM'], ['APERTURA', 'PM'], ['CIERRE', 'PM']];

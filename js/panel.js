@@ -538,7 +538,7 @@ function marcarTabRep() {
 const hLocal = iso => { const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
 function pintarMovCrm() {
   const z = $('#movCrm'), M = st.mov; if (!z || !M) return;
-  const caja = h => { z.innerHTML = `<div class="card" style="display:grid;gap:10px;margin-bottom:14px"><div class="row spread"><h3 style="margin:0">Por aprobar, desde el CRM${M.lista && M.lista.length ? ` (${M.lista.length})` : ''}</h3><button class="sec sm" id="mcAct" ${M.cargando ? 'disabled' : ''}>Actualizar</button></div>${h}</div>`; $('#mcAct').onclick = leerMovCrm; };
+  const caja = h => { z.innerHTML = `<div class="card" style="display:grid;gap:10px;margin-bottom:14px"><div class="row spread"><h3 style="margin:0">Por aprobar, desde el CRM${M.lista && M.lista.length ? ` (${M.lista.length})` : ''}</h3><span class="row" style="gap:8px">${M.lista && M.lista.length > 1 ? '<button class="ok sm" data-todos>Aprobar todo</button>' : ''}<button class="sec sm" id="mcAct" ${M.cargando ? 'disabled' : ''}>Actualizar</button></span></div>${h}</div>`; $('#mcAct').onclick = leerMovCrm; };
   if (M.cargando) return caja('<p class="mut" style="margin:0">Leyendo entradas y salidas del CRM…</p>');
   if (!M.lista) return caja(`<p class="aviso warn" style="margin:0">No se pudo leer el CRM ahora. ${esc(M.error || '')}</p>`);
   if (!M.lista.length) return caja(`<p class="mut" style="margin:0">Nada por aprobar ✔ Lo que registre en el CRM como ingreso o retiro aparecerá aquí (desde el ${esc(M.inicio.split('-').reverse().join('-'))}).</p>`);
@@ -556,7 +556,7 @@ function pintarMovCrm() {
           <label style="flex:1;min-width:170px">Hora en que ${m.tipo === 'ingreso' ? 'entró' : 'salió'}<input type="datetime-local" data-k="hora" value="${hLocal(m.fecha)}"></label>
           <button data-ok>Aprobar</button><button class="sec" data-no>No corresponde</button></div>
         ${m.recipientes.length ? '' : `<div class="row" style="gap:8px;align-items:center"><span class="mut" style="flex:1;min-width:200px">Al aprobar, el inventario recordará que «${esc(m.producto)}» es el producto elegido: la próxima vez se reconoce solo. ¿No está en la lista?</span><button class="sec sm" data-nuevo>Agregar producto nuevo</button></div>`}</div>`; }).join('')}</div>
-    ${ok > 1 ? `<div class="row"><button class="ok" id="mcTodos">Aprobar los ${ok} que calzan</button></div>` : ''}`);
+    ${M.lista.length > 1 ? `<div class="row"><button class="ok" data-todos>Aprobar todo (${M.lista.length})</button></div>` : ''}`);
   const item = i => { const d = z.querySelector(`[data-mov="${i}"]`), m = M.lista[i], h = d.querySelector('[data-k="hora"]').value;
     return { crm_id: m.id, accion: 'APROBAR', recipiente_id: d.querySelector('[data-k="rec"]').value, fecha_hora: h && h !== hLocal(m.fecha) ? new Date(h).toISOString() : '' }; };
   const enviar = async items => {
@@ -575,10 +575,16 @@ function pintarMovCrm() {
         <label>Motivo<input id="mcMot" value="${m.duplicado ? 'Ya estaba escrito a mano' : 'Corrección del stock'}"></label><button id="mcNo">Confirmar</button>`);
       w.el.querySelector('#mcNo').onclick = () => { const mot = w.el.querySelector('#mcMot').value.trim(); if (!mot) return aviso('Indique el motivo', 'bad'); w.cerrar(); enviar([{ crm_id: m.id, accion: 'IGNORAR', motivo: mot }]); };
     }; });
-  const t = $('#mcTodos'); if (t) t.onclick = async () => {
-    const xs = M.lista.map((m, i) => [m, i]).filter(([m]) => listo(m));
-    if (await CC.confirmar('¿Aprobar todos estos?', xs.map(([m]) => `${m.producto} ${m.tipo === 'ingreso' ? '+' : '−'}${cant(m.cantidad, m.unidad === 'u')}`).join(' · '), { si: 'Aprobar' })) enviar(xs.map(([, i]) => item(i)));
-  };
+  // 0.20.5: «Aprobar todo»: aprueba cada uno con el producto elegido en su lista; los que no tienen producto quedan pendientes
+  z.querySelectorAll('[data-todos]').forEach(t => { t.onclick = async () => {
+    const xs = M.lista.map((m, i) => [m, i]).filter(([, i]) => item(i).recipiente_id), sin = M.lista.length - xs.length;
+    if (!xs.length) return aviso('Elija el producto del inventario en cada movimiento', 'bad');
+    const ojo = xs.filter(([m]) => m.duplicado || m.correccion).length;
+    const txt = xs.map(([m]) => `${m.duplicado || m.correccion ? '⚠ ' : ''}${m.producto} ${m.tipo === 'ingreso' ? '+' : '−'}${cant(m.cantidad, m.unidad === 'u')}`).join(' · ')
+      + (ojo ? ` · ⚠ ${ojo === 1 ? 'Uno parece' : ojo + ' parecen'} repetido o corrección del stock: revise antes de aprobar.` : '')
+      + (sin ? ` · ${sin === 1 ? 'Uno queda' : sin + ' quedan'} pendiente${sin === 1 ? '' : 's'} porque no ${sin === 1 ? 'tiene' : 'tienen'} producto del inventario elegido.` : '');
+    if (await CC.confirmar(`¿Aprobar ${xs.length === 1 ? 'este' : 'estos ' + xs.length}?`, txt, { si: 'Aprobar' })) enviar(xs.map(([, i]) => item(i)));
+  }; });
 }
 /* 0.18.0: alta de un producto que llegó por el CRM y no está en el inventario, sin salir de Reposiciones */
 function nuevoDesdeCrm(m, suc) {
@@ -888,7 +894,7 @@ function vResumen(v) {
 function armarImpresion(titulo, cuerpo, R) {
   let z = $('#impresion'); if (!z) { z = document.createElement('div'); z.id = 'impresion'; document.body.appendChild(z); }
   const quien = R.desde === R.hasta ? R.responsables.map(p => `${proc(p.tipo, p.turno)}: ${esc(p.nombre)}${p.estado === 'INCOMPLETO' ? ' (incompleto)' : p.estado === 'EN_CURSO' ? ' (en curso)' : ''}`).join(' · ') : `${R.dias.length} ${R.dias.length === 1 ? 'día' : 'días'} con registros`;
-  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.20.4" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
+  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.20.5" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
   return z.querySelector('img');
 }
 function vCaja(v) {
