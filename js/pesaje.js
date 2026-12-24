@@ -285,20 +285,25 @@ function irPesaje() {
   // La verificación de cero solo hace falta si queda algo por pesar (quien continúa solo a contar no usa la balanza)
   if (!st.ceroOk && partes().p.some(r => !st.pesados[r.id])) return pantallaCero();
   app.innerHTML = `<main>
-    <div class="card row spread"><div><h2>${nombreProc(st.proc.tipo, st.proc.turno)}</h2><p class="mut" style="margin:0" id="prog"></p></div>
+    <div class="card row spread" id="cabProc"><div><h2>${nombreProc(st.proc.tipo, st.proc.turno)}</h2><p class="mut" style="margin:0" id="prog"></p></div>
       <div style="flex:1;min-width:160px;max-width:420px"><div class="barra"><i id="barra"></i></div></div>
-      ${veVentas() ? '<button class="sec" id="btnVend">Vendido en este turno</button>' : ''}<button class="ok" id="btnEt">${BTN_ETAPA[etapa()]}</button>${etapa() !== 'F' ? '<button class="sec" id="btnFin">Terminar…</button>' : ''}</div>
+      ${veVentas() ? '<button class="sec" id="btnVend">Vendido en este turno</button>' : ''}<button class="sec solo-tel" id="btnLis">Lista ↓</button><button class="ok" id="btnEt">${BTN_ETAPA[etapa()]}</button>${etapa() !== 'F' ? '<button class="sec" id="btnFin">Terminar…</button>' : ''}</div>
     <div class="pesaje">
-      <aside class="card"><h3 style="margin-bottom:8px">Productos</h3><div class="lista" id="lista"></div></aside>
+      <aside class="card" id="asLista"><div class="row spread" style="margin-bottom:8px"><h3 style="margin:0">Productos</h3><button class="sec sm solo-tel" id="btnArr">↑ Volver arriba</button></div><div class="lista" id="lista"></div></aside>
       <section class="card actual" style="display:grid;gap:14px" id="actual"></section>
     </div></main>`;
   $('#btnEt').onclick = avanzar;
+  $('#btnLis').onclick = () => $('#asLista').scrollIntoView({ block: 'start' });
+  $('#btnArr').onclick = alActual;
   if ($('#btnFin')) $('#btnFin').onclick = terminar;
   if ($('#btnVend')) $('#btnVend').onclick = () => verVendido(st.proc.turno);
-  $('#lista').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { st.actual = b.dataset.id; pintarActual(); pintarLista(); } };
+  $('#lista').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { st.actual = b.dataset.id; pintarActual(); pintarLista(); alActual(); } };
   pintarLista(); pintarActual();
 }
 
+/** 0.20.3: en el teléfono la lista queda abajo: al elegir un producto o confirmar, vuelve al producto. */
+const esTel = () => matchMedia('(max-width: 640px)').matches;
+function alActual() { if (esTel() && $('#cabProc')) $('#cabProc').scrollIntoView({ block: 'start' }); }
 function pintarLista() {
   const l = $('#lista'); if (!l) return;
   let cat = null, parte = null;
@@ -319,7 +324,7 @@ function pintarLista() {
   const n = recs().length - pendientes().length, P = partes(), hechos = l => l.filter(r => st.pesados[r.id]).length;
   $('#prog').textContent = P.u.length ? `1) Pesados ${hechos(P.p)} de ${P.p.length} · 2) Contados ${hechos(P.u)} de ${P.u.length}` : `${n} de ${recs().length} registrados`;
   $('#barra').style.width = (100 * n / recs().length) + '%';
-  l.querySelector('.act')?.scrollIntoView({ block: 'nearest' });
+  if (!esTel()) l.querySelector('.act')?.scrollIntoView({ block: 'nearest' });   // 0.20.3: en el teléfono movía toda la página
 }
 
 function pintarActual() {
@@ -451,7 +456,7 @@ function registrar(r, d, corr) {
   const P = partes(), et = etapa(), hecho = l => l.every(x => st.pesados[x.id]);
   aviso(`${r.producto} · ${cant(calc.neto, esU(r))} ✔`, 'ok', 1800);
   st.actual = siguiente(r.id) || r.id;
-  pintarActual(); pintarLista();
+  pintarActual(); pintarLista(); alActual();
   if (esVendido(r.id) && pendientes().length && !pendientes().some(x => esVendido(x.id))) return setTimeout(finVendido, 600);   // 0.20.2
   if ((et === 'P' && hecho(P.p)) || (et === 'C' && hecho(P.u)) || !pendientes().length) return setTimeout(avanzar, 600);
 }

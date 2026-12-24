@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pesaje de inventario – Club California</title>
-<link rel="icon" type="image/png" href="img/logo.png?v=0.20.2">
-<link rel="stylesheet" href="css/app.css?v=0.20.2">
+<link rel="icon" type="image/png" href="img/logo.png?v=0.20.3">
+<link rel="stylesheet" href="css/app.css?v=0.20.3">
 <style>
 .seq{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px}
 .paso{border:2px solid var(--line);border-radius:16px;padding:16px;display:grid;gap:6px;background:#fff;text-align:left;color:var(--ink);font-weight:500;min-height:120px;align-content:start}
@@ -22,11 +22,41 @@
 .lista small{color:var(--mut);margin-left:auto;font-variant-numeric:tabular-nums}
 .barra{height:12px;border-radius:99px;background:#e6e8ec;overflow:hidden}.barra i{display:block;height:100%;background:var(--ok);transition:width .3s}
 .actual h2{font-size:clamp(28px,5vw,44px)}
+.solo-tel{display:none}
+/* 0.20.3: teléfono (ej. Redmi): todo más compacto, Confirmar bajo el contador y sin listas con desplazamiento interno */
+@media(max-width:640px){
+  main{padding:8px;gap:8px}
+  .card{padding:10px;border-radius:12px}
+  .top{gap:4px 6px;padding:6px 8px}
+  .top .logo{width:30px;height:30px}
+  .top .brand{font-size:14px}.top .brand small{display:none}
+  .top .user{display:none}
+  .top #chipBal{display:none}
+  #cabProc h2{font-size:18px}#cabProc p{font-size:12px}
+  #cabProc .barra{height:8px}
+  #cabProc button{min-height:38px;padding:6px 10px;font-size:14px}
+  .solo-tel{display:inline-flex}
+  .actual{gap:8px!important}
+  .actual h2{font-size:22px}
+  .actual .row.spread>div:first-child p{font-size:12px}
+  .actual button.sm{min-height:34px;padding:4px 10px;font-size:13px}
+  .actual .aviso{padding:8px 10px;font-size:14px}
+  .actual .peso{order:1}.actual>.mut{order:1;font-size:13px}.actual #vAl{order:1}
+  .actual .cuenta{order:1;gap:6px}.actual .cuenta div{padding:6px}.actual .cuenta b{font-size:20px}
+  .actual #btnOk{order:2;position:static;box-shadow:none;min-height:56px;font-size:19px}
+  .actual #nota{order:3;min-height:40px}
+  .peso.conteo .chip{display:none}
+  .peso.conteo #cant{font-size:44px;width:min(160px,40vw)}
+  .peso.conteo .big.sec{min-height:56px}
+  .peso .valor{font-size:48px}
+  .lista{max-height:none;overflow:visible}
+  .lista button{min-height:44px;padding:6px 8px}
+}
 </style>
 </head>
 <body>
 <div class="top">
-  <img class="logo" src="img/logo.png?v=0.20.2" alt="" width="44" height="44"><div class="brand">Club California<small id="subt">Pesaje de inventario</small></div>
+  <img class="logo" src="img/logo.png?v=0.20.3" alt="" width="44" height="44"><div class="brand">Club California<small id="subt">Pesaje de inventario</small></div>
   <span class="chip" id="chipCola" title="Registros pendientes de enviar">—</span>
   <span class="chip" id="chipBal">Balanza sin conectar</span>
   <button class="sm" id="btnBal">Conectar balanza</button>
@@ -34,8 +64,8 @@
   <button class="ghost sm hidden" id="btnSalir">Salir</button>
 </div>
 <div id="app"><main><p class="mut">Cargando…</p></main></div>
-<script src="js/balanza.js?v=0.20.2"></script>
-<script src="js/comun.js?v=0.20.2"></script>
-<script src="js/pesaje.js?v=0.20.2"></script>
+<script src="js/balanza.js?v=0.20.3"></script>
+<script src="js/comun.js?v=0.20.3"></script>
+<script src="js/pesaje.js?v=0.20.3"></script>
 </body>
 </html>
