@@ -894,7 +894,7 @@ function vResumen(v) {
 function armarImpresion(titulo, cuerpo, R) {
   let z = $('#impresion'); if (!z) { z = document.createElement('div'); z.id = 'impresion'; document.body.appendChild(z); }
   const quien = R.desde === R.hasta ? R.responsables.map(p => `${proc(p.tipo, p.turno)}: ${esc(p.nombre)}${p.estado === 'INCOMPLETO' ? ' (incompleto)' : p.estado === 'EN_CURSO' ? ' (en curso)' : ''}`).join(' · ') : `${R.dias.length} ${R.dias.length === 1 ? 'día' : 'días'} con registros`;
-  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.20.5" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
+  z.innerHTML = `<div class="cab"><img src="img/logo-impresion.png?v=0.20.6" alt="Club California"><div><h1>Control de inventario</h1><p><b>${esc(nomS(sucPanel()))}</b> · ${titulo}${R.prueba ? ' · <b>PRUEBA</b>' : ''}</p></div></div>${cuerpo}<p>${quien}</p><p>Impreso con datos del ${fecha(R.generado)}</p><div class="firma"><span>Revisado por</span><span>Fecha</span><span>Observaciones</span></div>`;
   return z.querySelector('img');
 }
 function vCaja(v) {
@@ -905,12 +905,13 @@ function vCaja(v) {
   if (!C || C.suc !== suc) {
     const yo = st.caja = { suc };
     v.innerHTML = barraSub(v, 'Efectivo', '', false) + '<p class="mut">Leyendo conteos y ventas en efectivo…</p>';
-    llamar('caja_ver', { sucursal_id: suc, desde: st.f.desde, hasta: st.f.hasta }).then(r => { yo.r = r; }, e => { yo.error = e.message; }).then(() => { if (st.caja === yo && st.tab === 'caja') vCaja($('#vista')); }).catch(e => aviso('No se pudo mostrar el efectivo: ' + e.message, 'bad', 8000));
+    llamar('caja_ver', { sucursal_id: suc, desde: st.f.desde, hasta: st.f.hasta, al_momento: !!st.cajaAhora }).then(r => { yo.r = r; }, e => { yo.error = e.message; }).then(() => { if (st.caja === yo && st.tab === 'caja') vCaja($('#vista')); }).catch(e => aviso('No se pudo mostrar el efectivo: ' + e.message, 'bad', 8000));
     return;
   }
   if (C.error) { v.innerHTML = barraSub(v, 'Efectivo', '', false) + '<p class="aviso bad"></p>'; v.querySelector('p').textContent = C.error; return; }
   if (!C.r) { v.innerHTML = barraSub(v, 'Efectivo', '', false) + '<p class="mut">Leyendo conteos y ventas en efectivo…</p>'; return; }
   const R = C.r, releer = () => { st.caja = null; vCaja(v); };
+  const actualizar = () => { if (st.D.caja_lectura) st.cajaAhora = true; releer(); };   // 0.20.6: solo lectura: Actualizar trae los datos hasta este momento
   const nom = c => ({ APERTURA: 'Apertura', CIERRE: 'Cierre' }[c.tipo] || 'Conteo') + (c.turno && c.turno !== 'UNICO' ? ' ' + c.turno : '');
   const dif = x => x === null ? '<span class="mut">—</span>' : x === 0 ? tag('Cuadra', 'ok', '✔') : tag((x > 0 ? 'Sobra ' : 'Falta ') + $$(Math.abs(x)), x > 0 ? 'warn' : 'bad', x > 0 ? '+' : '−');
   const val = x => x === null ? '<span class="mut">—</span>' : $$(x);
@@ -931,7 +932,7 @@ function vCaja(v) {
   const A = R.ahora, LEC = !!D.caja_lectura;   // 0.20.4: solo lectura (Daniel): sin botones y con datos hasta las 22:30
   if (LEC) { cCon.pop(); cRet.pop(); }
   v.innerHTML = barraSub(v, 'Efectivo', '<button class="sec sm" id="cjAct">Actualizar</button>' + (LEC ? '' : '<button class="sm" id="cjRet">Registrar retiro</button>'), true)
-    + (LEC ? `<p class="aviso" style="margin:0 0 10px">Resultado al <b>${R.corte ? fecha(R.corte) : '—'}</b>. Se actualiza todos los días a las 22:30.</p>` : '')
+    + (LEC ? `<p class="aviso" style="margin:0 0 10px">Resultado al <b>${R.corte ? fecha(R.corte) : '—'}</b>. ${st.cajaAhora ? 'Actualizado por usted.' : 'Se actualiza solo a las 22:30.'} Toque <b>Actualizar</b> para ver hasta este momento.</p>` : '')
     + '<p class="mut" style="margin:0 0 10px">' + (LEC ? '' : 'Solo usted ve esta pestaña. ') + 'Debería haber = conteo anterior + ventas en efectivo <b>pagadas</b> en el CRM − retiros. Las ventas en efectivo que en el CRM siguen <b>pendiente de pago</b> no se suman: aparecen aparte, debajo de «Entró».</p>'
     + (R.aviso ? `<p class="aviso warn">No se pudieron leer las ventas del CRM: ${esc(R.aviso)}</p>` : '')
     + (A ? `<div class="cuenta" style="margin-bottom:12px"><div><span>Último conteo</span><b>${$$(A.habia)}</b></div><div><span>Entró después</span><b>${val(A.entro)}</b>${A.pendiente ? `<span class="mut">+ ${$$(A.pendiente)} pendiente de pago</span>` : ''}</div><div><span>Retiros después</span><b>${$$(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${val(A.deberia)}</b></div></div>`
@@ -940,7 +941,7 @@ function vCaja(v) {
     + (dias.length ? '<h3 style="margin:4px 0 8px">Por día</h3>' + tabla(cDia, dias) + '<h3 style="margin:16px 0 8px">Cada conteo</h3>' + tabla(cCon, conteos)
       + '<p class="mut">Si en un conteo sobra y en el siguiente falta lo mismo, lo más probable es una venta registrada tarde en el CRM.</p>' : '')
     + '<h3 style="margin:16px 0 8px">Retiros</h3>' + (retiros.length ? tabla(cRet, retiros) : '<p class="mut">Sin retiros en estas fechas.</p>');
-  $('#cjAct').onclick = releer; $('#btnCsv').onclick = () => descargarCSV('efectivo_' + suc, cDia, dias);
+  $('#cjAct').onclick = actualizar; $('#btnCsv').onclick = () => descargarCSV('efectivo_' + suc, cDia, dias);
   const enviar = async (b, acc, datos, w, ok) => { b.disabled = true; try { await llamar(acc, datos); w.cerrar(); aviso(ok, 'ok'); releer(); } catch (e) { b.disabled = false; aviso(e.message, 'bad', 7000); } };
   if (LEC) return;
   $('#cjRet').onclick = () => {
@@ -1050,7 +1051,7 @@ function cajaDe(suc) {
   if (!st.D.ve_caja || !suc) return null;
   const C = st.caja; if (C && C.suc === suc) return C.r || null;
   const yo = st.caja = { suc };
-  llamar('caja_ver', { sucursal_id: suc, desde: st.f.desde, hasta: st.f.hasta }).then(r => { yo.r = r; }, e => { yo.error = e.message; })
+  llamar('caja_ver', { sucursal_id: suc, desde: st.f.desde, hasta: st.f.hasta, al_momento: !!st.cajaAhora }).then(r => { yo.r = r; }, e => { yo.error = e.message; })
     .then(() => { if (st.caja === yo && ['hoy', 'tur', 'per', 'caja'].includes(st.tab)) pintar(); });
   return null;
 }

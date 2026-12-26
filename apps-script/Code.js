@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.20.6';
+var VERSION = '0.20.7';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -800,7 +800,7 @@ function cajaVigente_(suc) {
  */
 function accCajaVer_(d, u) {
   exigirCaja_(u, true); exigirSucursal_(u, d.sucursal_id);
-  var corte = CAJA_USUARIOS.indexOf(u.id) < 0 ? cajaCorte_(new Date()) : null;   // 0.20.5: solo lectura → datos hasta el corte
+  var corte = CAJA_USUARIOS.indexOf(u.id) < 0 ? (d.al_momento ? new Date() : cajaCorte_(new Date())) : null;   // 0.20.5: solo lectura → datos hasta el corte; 0.20.7: o hasta ahora si tocó Actualizar
   var r = rangoFechas_(d), todo = cajaVigente_(d.sucursal_id).filter(function (c) { return !corte || c.t <= corte; }), procs = {}, prueba = r.hasta < INICIO_OFICIAL;
   var vig = todo.filter(function (c) { return (fechaOp_(c.t) < INICIO_OFICIAL) === prueba; });   // la prueba no se encadena con lo oficial
   var conteos = vig.filter(function (c) { return c.tipo === 'CONTEO'; }), retiros = vig.filter(function (c) { return c.tipo === 'RETIRO'; });
