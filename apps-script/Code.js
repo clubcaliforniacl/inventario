@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.20.7';
+var VERSION = '0.20.8';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -841,7 +841,8 @@ function accCajaVer_(d, u) {
       .map(function (c) { return { id: c.id, fecha: iso_(c.t), dia: fechaOp_(c.t), monto: c.monto, retirado_por: c.retirado_por, observacion: c.observacion, registrado: iso_(new Date(c.registrado)) }; }) };
 }
 function accCajaRetiro_(d, u) {
-  exigirCaja_(u); exigirSucursal_(u, d.sucursal_id);
+  exigirCaja_(u, true);   // 0.20.8: Daniel (solo lectura) también registra retiros; anular y corregir siguen solo para Felipe
+  exigirSucursal_(u, d.sucursal_id);
   var monto = montoCaja_(d.monto, 1), ahora = new Date(), t = d.fecha_hora ? new Date(d.fecha_hora) : ahora;
   if (!d.id) throw error_('Falta el identificador');
   if (!buscar_('Trabajadoras', 'id', d.retirado_por)) throw error_('Elija quién sacó el dinero');
