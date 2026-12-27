@@ -2,7 +2,7 @@
  * Funciones comunes: configuración del equipo, llamadas al servidor, sesión, acceso con PIN y avisos.
  */
 const CC = (() => {
-  const PAG_VER = '0.20.7';  // versión de la página (debe coincidir con ?v= en los .html)
+  const PAG_VER = '0.21.0';  // versión de la página (debe coincidir con ?v= en los .html)
   const CFG_KEY = 'cc_cfg', SES_KEY = 'cc_ses', SES_MIN = 30;
 
   /* ---------- utilidades ---------- */
@@ -53,8 +53,9 @@ const CC = (() => {
     if (cfg().url === 'demo') await prepararDemo();
     const c = cfg();
     const req = { accion, token: c.token, datos };
-    if (cred) { req.usuario = cred.usuario; req.pin = cred.pin; }
-    else if (conUsuario) { const s = sesion(); if (!s) throw Object.assign(new Error('Sesión expirada'), { codigo: 'SESION' }); req.usuario = s.id; req.pin = s.pin; tocarSesion(); }
+    // 0.21.0: el PIN solo viaja al entrar; después se usa la llave temporal que entrega el servidor
+    if (cred) { req.usuario = cred.usuario; if (cred.sesion) req.sesion = cred.sesion; else req.pin = cred.pin; }
+    else if (conUsuario) { const s = sesion(); if (!s) throw Object.assign(new Error('Sesión expirada'), { codigo: 'SESION' }); req.usuario = s.id; if (s.sesion) req.sesion = s.sesion; else req.pin = s.pin; tocarSesion(); }
     let res;
     if (c.url === 'demo') { await prepararDemo(); res = GasDemo.call(req); }
     else {
@@ -64,7 +65,7 @@ const CC = (() => {
       try { res = await r.json(); } catch (e) { throw new Error('Respuesta inválida del servidor (¿URL correcta?)'); }
     }
     if (!res.ok) {
-      if (res.codigo === 'PIN' && conUsuario && !cred) cerrarSesion();
+      if ((res.codigo === 'PIN' || res.codigo === 'SESION') && conUsuario && !cred) cerrarSesion();
       throw Object.assign(new Error(res.error || 'Error'), { codigo: res.codigo });
     }
     return res;
@@ -154,11 +155,11 @@ const CC = (() => {
         <div class="card"><h1>¿Quién eres?</h1>${cfg().url === 'demo' ? '<p class="mut">Modo demostración: PIN de administración 0000 · trabajadoras 1234</p>' : ''}
         <div class="nombres" style="margin-top:14px">${lista.map(t => `<button data-id="${esc(t.id)}">${esc(t.nombre)}</button>`).join('')}</div></div>
         <div class="card hidden" id="pinCard"><h2 id="pinNom"></h2><p class="mut">Ingresa tu PIN de 4 dígitos</p>
-          <div class="pin-dots">${'<span></span>'.repeat(4)}</div><p id="pinMsg" style="color:var(--bad);text-align:center;min-height:1.5em;margin:0"></p>
+          <div class="pin-dots" role="status" aria-live="polite" aria-label="0 de 4 números">${'<span></span>'.repeat(4)}</div><p id="pinMsg" role="alert" style="color:var(--bad);text-align:center;min-height:1.5em;margin:0"></p>
           <div class="teclado">${[1,2,3,4,5,6,7,8,9].map(n => `<button data-n="${n}">${n}</button>`).join('')}<button data-n="x" aria-label="Borrar">⌫</button><button data-n="0">0</button><button data-n="volver" class="sm" aria-label="Volver">Volver</button></div>
         </div></div>`;
       let elegido = null, pin = '';
-      const dots = () => cont.querySelectorAll('.pin-dots span').forEach((d, i) => d.classList.toggle('on', i < pin.length));
+      const dots = () => { cont.querySelectorAll('.pin-dots span').forEach((d, i) => d.classList.toggle('on', i < pin.length)); cont.querySelector('.pin-dots').setAttribute('aria-label', pin.length + ' de 4 números'); };
       cont.querySelector('.nombres').onclick = e => {
         const b = e.target.closest('button[data-id]'); if (!b) return;
         elegido = lista.find(t => t.id === b.dataset.id); pin = ''; dots();
@@ -170,10 +171,10 @@ const CC = (() => {
         if (n === 'x') pin = pin.slice(0, -1); else if (pin.length < 4) pin += n;
         dots();
         if (pin.length === 4) {
-          sessionStorage.setItem(SES_KEY, JSON.stringify({ id: elegido.id, pin, t: Date.now() }));
           try {
-            const r = await llamar('login', {});
-            const ses = Object.assign({ pin, t: Date.now() }, r.usuario);
+            const r = await llamar('login', {}, true, { usuario: elegido.id, pin });
+            // 0.21.0: el PIN no se guarda; solo la llave temporal (si el servidor es anterior, se guarda como antes)
+            const ses = Object.assign(r.sesion ? { sesion: r.sesion } : { pin }, { t: Date.now() }, r.usuario);
             sessionStorage.setItem(SES_KEY, JSON.stringify(ses));
             document.removeEventListener('keydown', teclas);
             ok(ses);
@@ -205,7 +206,7 @@ const CC = (() => {
       const a = v.el.querySelector('#np').value, b = v.el.querySelector('#np2').value;
       if (!/^\d{4}$/.test(a)) return aviso('El PIN debe tener 4 números', 'bad');
       if (a !== b) return aviso('Los PIN no coinciden', 'bad');
-      try { await llamar('cambiar_pin', { pin_nuevo: a }); const s = sesion(); s.pin = a; sessionStorage.setItem(SES_KEY, JSON.stringify(s)); v.cerrar(); aviso('PIN cambiado ✔', 'ok'); }
+      try { await llamar('cambiar_pin', { pin_nuevo: a }); const s = sesion(); if (s && s.pin) { s.pin = a; sessionStorage.setItem(SES_KEY, JSON.stringify(s)); } v.cerrar(); aviso('PIN cambiado ✔', 'ok'); }
       catch (e) { aviso(e.message, 'bad'); }
     };
   }

@@ -2,7 +2,7 @@
  * Club California · Inventario con balanza Bluetooth
  * Servidor Google Apps Script (Web App) + Google Sheets como base de datos.
  *
- * Instalación: ver docs/INSTALACION.md
+ * Instalación y operación: ver docs/OPERACION.md
  *  1. Crear una Hoja de cálculo → Extensiones → Apps Script → pegar este archivo.
  *  2. Ejecutar setup() una vez (crea hojas, token del equipo y PIN de administración: ver "Registro de ejecución").
  *  3. Implementar → Nueva implementación → Aplicación web · Ejecutar como: Yo · Acceso: Cualquier persona.
@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.20.8';
+var VERSION = '0.21.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -160,6 +160,8 @@ function nuevoPinAdministradorGeneral() {
 
 /** Agrega al encabezado las columnas nuevas (siempre al final). No toca los datos. */
 function migrarEsquema_() {
+  // 0.21.0: copia de seguridad antes de cambiar columnas (no en la instalación inicial)
+  if (PropertiesService.getScriptProperties().getProperty('ESQUEMA_VER')) { try { respaldoInventario('Antes de actualizar'); } catch (e) { Logger.log('Respaldo previo: ' + e.message); } }
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   Object.keys(ESQUEMA).forEach(function (nombre) {
     var sh = ss.getSheetByName(nombre);
@@ -215,7 +217,10 @@ var TARAS_VIT = {
 /* ====================== Entrada HTTP ====================== */
 
 function doGet(e) {
-  return responder_(manejar_(e && e.parameter ? e.parameter : {}));
+  // 0.21.0: por dirección web solo se acepta ping y exportar (un PIN o una sesión nunca deben ir en una URL)
+  var q = e && e.parameter ? e.parameter : {};
+  if (q.accion !== 'ping' && q.accion !== 'exportar') return responder_({ ok: false, error: 'Use POST', codigo: 'METODO' });
+  return responder_(manejar_(q));
 }
 
 function doPost(e) {
@@ -232,8 +237,9 @@ var ACCIONES = {
   // acción: [nivel requerido, función]  · nivel: EQUIPO (solo token) | USUARIO | ADMIN
   ping: ['EQUIPO', function () { return { version: VERSION, hora: iso_(new Date()) }; }],
   catalogo: ['EQUIPO', accCatalogo_],
-  login: ['USUARIO', function (d, u) { return { usuario: publicoUsuario_(u) }; }],
+  login: ['USUARIO', function (d, u) { return { usuario: publicoUsuario_(u), sesion: u.sesion_nueva || '', sesion_expira: u.sesion_expira || '' }; }],
   cambiar_pin: ['USUARIO', accCambiarPin_],
+  pin_desbloquear: ['ADMIN', accDesbloquear_],   // 0.21.0
   recipientes_listar: ['USUARIO', accRecipientesListar_],
   recipiente_crear: ['ADMIN', function (d, u) { return { recipiente: crearRecipiente_(d, u.id) }; }],
   recipiente_editar: ['ADMIN', accRecipienteEditar_],
@@ -281,19 +287,22 @@ function manejar_(req) {
     if (!token || req.token !== token) return { ok: false, error: 'Equipo no autorizado (revise el código del equipo)', codigo: 'TOKEN' };
     var usuario = null;
     if (def[0] !== 'EQUIPO') {
-      usuario = verificarUsuario_(req.usuario, req.pin);
+      usuario = req.sesion ? verificarSesion_(req.usuario, req.sesion) : verificarUsuario_(req.usuario, req.pin);
+      if (req.accion === 'login' && !req.sesion) { var sn = crearSesion_(usuario.id, usuario.pin_hash); usuario.sesion_nueva = sn.token; usuario.sesion_expira = sn.expira; }
+      delete usuario.pin_hash;
       if (def[0] === 'ADMIN' && usuario.rol !== 'ADMIN') return { ok: false, error: 'Solo administración puede hacer esto', codigo: 'PERMISO' };
     }
     if (def[2] === 'SIN_BLOQUEO') { var r0 = def[1](req.datos || {}, usuario) || {}; r0.ok = true; return r0; }
     var lock = LockService.getScriptLock(), res;
     DESPUES_ = [];
-    lock.waitLock(15000);
+    lock.waitLock(15000); EN_BLOQUEO_ = true;
     try {
       res = def[1](req.datos || {}, usuario) || {};
       res.ok = true;
-    } finally { lock.releaseLock(); }
+    } finally { EN_BLOQUEO_ = false; lock.releaseLock(); }
     // 0.20.2: tareas que consultan el CRM, ya fuera del bloqueo para no detener a las demás
     while (DESPUES_.length) { var fn = DESPUES_.shift(); try { fn(res); } catch (e2) { Logger.log('Después: ' + e2.message); } }
+    asegurarRelojes_();
     return res;
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : String(err), codigo: err && err.codigo };
@@ -318,6 +327,7 @@ function accCambiarPin_(d, u) {
   if (!/^\d{4}$/.test(String(d.pin_nuevo || ''))) throw error_('El PIN debe tener 4 dígitos');
   var fila = buscar_('Trabajadoras', 'id', u.id);
   actualizar_('Trabajadoras', fila._fila, { pin_hash: hashPin_(u.id, String(d.pin_nuevo)) });
+  cerrarSesiones_(u.id, u.sesion_actual);   // 0.21.0: las otras sesiones de esta persona dejan de valer
   auditar_(u.id, 'CAMBIAR_PIN', u.id);
   return {};
 }
@@ -454,6 +464,7 @@ function accTrabajadoraGuardar_(d, u) {
     if (d.rol) c.rol = rol;
     if (d.activa !== undefined) c.activa = !!d.activa;
     if (d.pin) c.pin_hash = hashPin_(d.id, String(d.pin));
+    if (d.pin || d.activa === false || d.activa === 'false') cerrarSesiones_(d.id);   // 0.21.0: PIN nuevo o desactivada: fuera de todos los equipos
     if (d.id === u.id && (c.activa === false || c.rol === 'TRABAJADORA')) throw error_('No puede quitarse a sí misma el acceso de administración');
     actualizar_('Trabajadoras', t._fila, c);
     auditar_(u.id, 'TRABAJADORA_EDITAR', d.id + ' ' + Object.keys(c).filter(function (k) { return k !== 'pin_hash'; }).join(',') + (c.pin_hash ? ',PIN' : ''));
@@ -984,16 +995,15 @@ function resolverMovCrm_(suc, items, quien) {
     filas.push(Object.assign(f, { fecha_hora: t, recipiente_id: r.id, tipo: m.tipo === 'ingreso' ? 'REPOSICION' : 'SALIDA', cantidad: m.tipo === 'ingreso' ? c : -c, unidad: un ? 'u' : 'g', observacion: m.nota }));
   });
   if (errores.length) throw error_(errores.join(' · '));
-  var lock = LockService.getScriptLock(), n = 0;
-  lock.waitLock(15000);
-  try {
+  var n = 0;
+  conBloqueo_(function () {   // 0.21.0: bloqueo único (no se suelta el de la acción si ya estaba tomado)
     var res = movCrmResueltos_(d.sucursal_id);   // dentro del bloqueo: dos toques seguidos no lo registran dos veces
     filas = filas.filter(function (f) { if (res[f.crm_id]) return false; res[f.crm_id] = f; return true; });
     if (filas.length) filas.forEach(function (f) { agregar_('Movimientos', f); });
     filas.forEach(function (f) { n++; dias[fechaOp_(new Date(f.fecha_hora))] = true; });
     if (n) auditar_(u.id, 'MOV_CRM', d.sucursal_id + ' · ' + filas.map(function (f) { return f.tipo + ' ' + (f.recipiente_id || f.observacion) + ' ' + f.cantidad; }).join(', ').slice(0, 400));
     recordarNombres_(filas, nombres, u.id);
-  } finally { lock.releaseLock(); }
+  });
   // Ventas CRM de días anteriores ya estaba calculado: se rehace con lo aprobado
   var hoy = fechaOp_(ahora), rehechos = [];
   Object.keys(dias).filter(function (f) { return f < hoy; }).sort().slice(-3).forEach(function (f) {
@@ -1112,7 +1122,7 @@ function accProcTraspasar_(d, u) {
   var repDesp = reposiciones_(d.sucursal_id).filter(function (m) { return new Date(m.fecha_hora) > new Date(cierre.fin); });
   if (repDesp.length) throw error_('Hubo entradas o salidas de stock después del cierre: haga la apertura pesando y contando.');
   var co;  // la persona que entrega firma con su PIN (error con otro código para no cerrar la sesión abierta)
-  try { co = verificarUsuario_(d.co_trabajadora_id, d.co_pin); }
+  try { co = verificarUsuario_(d.co_trabajadora_id, d.co_pin, true); delete co.pin_hash; }
   catch (e) { throw error_((e.codigo === 'BLOQUEO' ? e.message : 'PIN incorrecto de la segunda persona'), 'PIN_CO'); }
   if (co.id === u.id) throw error_('El traspaso lo aprueban dos personas distintas');
   if (co.rol !== 'ADMIN' && co.sucursales.indexOf(d.sucursal_id) < 0) throw error_(co.nombre + ' no tiene acceso a esta sucursal');
@@ -1186,7 +1196,8 @@ function accPanelDatos_(d, u) {
     movimientos: tabla_('Movimientos').filter(function (m) { return enRango_(m.fecha_hora, r) && (!suc || m.sucursal_id === suc); }).map(limpiar_),
     trabajadoras: tabla_('Trabajadoras').map(publicoUsuario_),
     sucursales: tabla_('Sucursales').map(limpiar_),
-    turnos: tabla_('Turnos').map(limpiar_)
+    turnos: tabla_('Turnos').map(limpiar_),
+    sistema: estadoSistema_()   // 0.21.0: respaldo y bloqueos de PIN
   };
 }
 
@@ -1259,7 +1270,7 @@ function accTurnosGuardar_(d, u) {
 /**
  * Exportación de solo lectura para integraciones futuras (Supabase, Notion, etc.).
  * GET <url>?accion=exportar&token_api=…&tabla=pesajes|procedimientos|recipientes|historial_taras|trabajadoras&desde=AAAA-MM-DD&hasta=AAAA-MM-DD
- * Ver docs/INTEGRACION.md
+ * Ver docs/OPERACION.md
  */
 function accExportar_(req) {
   var tok = PropertiesService.getScriptProperties().getProperty('TOKEN_API');
@@ -1495,13 +1506,11 @@ function guardarFotoStock_(pend, stock, cuando) {
   tabla_('Recipientes').forEach(function (r) { if (r.sucursal_id === pend.sucursal_id && verdad_(r.activo)) claves[claveCrm_(r)] = true; });
   var id = Utilities.getUuid(), base = { foto_id: id, fecha_hora: cuando, fecha: fechaOp_(cuando), sucursal_id: pend.sucursal_id, turno: pend.turno, procedimiento_id: pend.procedimiento_id, origen: pend.origen };
   var nombres = Object.keys(stock).filter(function (n) { return claves[normNombre_(n)]; });
-  var lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
+  conBloqueo_(function () {   // 0.21.0: bloqueo único (no se suelta el de la acción si ya estaba tomado)
     if (!nombres.length) agregar_('StockCRM', Object.assign({ producto_crm: '', stock: '' }, base));   // marca: foto tomada, sin coincidencias
     nombres.forEach(function (n) { agregar_('StockCRM', Object.assign({ producto_crm: n, stock: Number(stock[n]) }, base)); });
     auditar_('AUTOMATICO', 'FOTO_STOCK', pend.sucursal_id + ' ' + pend.turno + ' ' + pend.origen + ' · ' + nombres.length + ' productos');
-  } finally { lock.releaseLock(); }
+  });
   return { foto_id: id, productos: nombres.length };
 }
 
@@ -1543,14 +1552,12 @@ function contrasteEjecutar_(fecha, suc, quien) {
     contrasteArmar_(it, crm, cfg, false, ft).forEach(function (f) { f.periodo = t; filas.push(f); });
   });
   var id = Utilities.getUuid(), ahora = new Date();
-  var lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
+  conBloqueo_(function () {   // 0.21.0: bloqueo único (no se suelta el de la acción si ya estaba tomado)
     filas.forEach(function (f) {
       agregar_('Contraste', Object.assign({ calculo_id: id, calculado: ahora, fecha: fecha, sucursal_id: suc, calculado_por: quien }, f));
     });
     auditar_(quien, 'CONTRASTE', suc + ' ' + fecha + ' · ' + filas.length + ' filas · ' + crm.ventas.length + ' líneas de venta · stock CRM: ' + (fDia ? fDia.origen + ' ' + iso_(fDia.t) : 'sin foto'));
-  } finally { lock.releaseLock(); }
+  });
   return { calculo_id: id, filas: dia, revisar: revisar, turnos: filas.length > dia,
     stock: fDia ? fDia.origen : 'SIN_FOTO', fotos: fotos.length,
     revisar_turnos: filas.slice(dia).filter(function (f) { return f.estado === 'REVISAR'; }).length };
@@ -1837,17 +1844,123 @@ function hashPin_(id, pin) {
   return bytes.map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
 }
 
-function verificarUsuario_(id, pin) {
-  var cache = CacheService.getScriptCache(), clave = 'fallos_' + id;
-  var fallos = Number(cache.get(clave) || 0);
-  if (fallos >= 5) throw error_('Demasiados intentos. Espere 5 minutos.', 'BLOQUEO');
+/**
+ * 0.21.0: intentos fallidos guardados (no en caché): 5 seguidos bloquean 5 minutos, 10 bloquean 1 hora,
+ * 15 o más bloquean 24 horas. Cada bloqueo queda en Auditoría y se avisa en el Panel.
+ */
+function verificarUsuario_(id, pin, yaBloqueado) {
+  var props = PropertiesService.getScriptProperties(), clave = 'FALLOS_' + String(id || '').slice(0, 20);
+  var leer = function () { try { return JSON.parse(props.getProperty(clave) || '{}'); } catch (e) { return {}; } };
+  var f = leer();
+  if (f.hasta && Date.now() < f.hasta) throw error_('Demasiados intentos. Espere ' + Math.ceil((f.hasta - Date.now()) / 60000) + ' minutos o pida a administración.', 'BLOQUEO');
   var t = buscar_('Trabajadoras', 'id', id);
   if (!t || !verdad_(t.activa) || t.pin_hash !== hashPin_(id, String(pin || ''))) {
-    cache.put(clave, String(fallos + 1), 300);
+    if (t) {
+      // contar el fallo de forma atómica: dos intentos simultáneos no se pisan
+      var contar = function () {
+        var g = leer(); g.n = (g.n || 0) + 1; g.hasta = 0;
+        if (g.n % 5 === 0) {
+          g.hasta = Date.now() + (g.n >= 15 ? 24 * 60 : g.n >= 10 ? 60 : 5) * 60000;
+          try { auditar_(id, 'PIN_BLOQUEO', g.n + ' intentos fallidos'); } catch (e) { /* sin auditoría no se detiene */ }
+        }
+        props.setProperty(clave, JSON.stringify(g));
+      };
+      if (yaBloqueado) contar(); else conBloqueo_(contar);
+    }
     throw error_('PIN incorrecto', 'PIN');
   }
-  cache.remove(clave);
-  return { id: t.id, nombre: t.nombre, rol: t.rol, sucursales: lista_(t.sucursales) };
+  if (f.n) props.deleteProperty(clave);
+  return { id: t.id, nombre: t.nombre, rol: t.rol, sucursales: lista_(t.sucursales), pin_hash: t.pin_hash };
+}
+
+/** 0.21.0: sección corta protegida (no usar dentro de una acción que ya tiene el bloqueo). */
+var EN_BLOQUEO_ = false;   // 0.21.0: esta ejecución ya tiene el bloqueo (no se vuelve a pedir ni se suelta antes de tiempo)
+function conBloqueo_(fn) {
+  if (EN_BLOQUEO_) return fn();
+  var l = LockService.getScriptLock(); l.waitLock(10000); EN_BLOQUEO_ = true;
+  try { return fn(); } finally { EN_BLOQUEO_ = false; l.releaseLock(); }
+}
+
+/* ---------- 0.21.0: sesiones. El PIN se usa solo al entrar; después la tablet envía una llave temporal. ---------- */
+var SESION_HORAS = 20;   // alcanza para enviar lo que quedó en cola aunque se corte internet un turno completo
+function claveSesion_(token) { return 'SES_' + hashPin_('SESION', String(token)).slice(0, 40); }   // se guarda el resumen, no la llave
+function crearSesion_(id, pinHash) {
+  return conBloqueo_(function () {
+    // dentro del bloqueo: si el PIN cambió o la persona se desactivó entre la verificación y ahora, no se crea la sesión
+    var t = buscar_('Trabajadoras', 'id', id);
+    if (!t || !verdad_(t.activa) || (pinHash && t.pin_hash !== pinHash)) throw error_('PIN incorrecto', 'PIN');
+    return crearSesionSinBloqueo_(id);
+  });
+}
+function crearSesionSinBloqueo_(id) {
+  var props = PropertiesService.getScriptProperties(), ahora = Date.now(), token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+  // limpieza: sesiones vencidas
+  var todas = props.getProperties();
+  Object.keys(todas).forEach(function (k) { if (k.indexOf('SES_') === 0) { try { if (JSON.parse(todas[k]).exp < ahora) props.deleteProperty(k); } catch (e) { props.deleteProperty(k); } } });
+  var exp = ahora + SESION_HORAS * 36e5;
+  props.setProperty(claveSesion_(token), JSON.stringify({ u: id, exp: exp }));
+  return { token: token, expira: iso_(new Date(exp)) };
+}
+function verificarSesion_(id, token) {
+  var raw = PropertiesService.getScriptProperties().getProperty(claveSesion_(token)), s = null;
+  try { s = JSON.parse(raw); } catch (e) { s = null; }
+  if (!s || s.u !== id || s.exp < Date.now()) throw error_('Su sesión venció. Ingrese de nuevo con su PIN.', 'SESION');
+  var t = buscar_('Trabajadoras', 'id', id);
+  if (!t || !verdad_(t.activa)) throw error_('Usuario desactivado', 'SESION');
+  return { id: t.id, nombre: t.nombre, rol: t.rol, sucursales: lista_(t.sucursales), sesion_actual: claveSesion_(token) };
+}
+function cerrarSesiones_(id, salvo) {
+  var props = PropertiesService.getScriptProperties(), todas = props.getProperties();
+  Object.keys(todas).forEach(function (k) { if (k.indexOf('SES_') === 0 && k !== salvo) { try { if (JSON.parse(todas[k]).u === id) props.deleteProperty(k); } catch (e) { /* nada */ } } });
+}
+/** Administración: quita el bloqueo por PIN de una persona. */
+function accDesbloquear_(d, u) {
+  PropertiesService.getScriptProperties().deleteProperty('FALLOS_' + String(d.id || '').slice(0, 20));
+  auditar_(u.id, 'PIN_DESBLOQUEO', d.id);
+  return {};
+}
+
+/* ---------- 0.21.0: respaldo diario. Siete copias (una por día de la semana), sin permisos nuevos de Google. ---------- */
+var DIAS_RESPALDO = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
+function respaldoInventario(nombreFijo) {
+  var props = PropertiesService.getScriptProperties(), ids = {};
+  try { ids = JSON.parse(props.getProperty('RESPALDO_IDS') || '{}'); } catch (e) { ids = {}; }
+  var ahora = new Date(), slot = typeof nombreFijo === 'string' ? nombreFijo : DIAS_RESPALDO[Number(Utilities.formatDate(ahora, TZ, 'u')) - 1];
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), dst = null;
+  if (ids[slot]) { try { dst = SpreadsheetApp.openById(ids[slot]); } catch (e) { dst = null; } }
+  if (!dst) { dst = SpreadsheetApp.create('Respaldo inventario · ' + slot); ids[slot] = dst.getId(); props.setProperty('RESPALDO_IDS', JSON.stringify(ids)); }
+  var filas = 0;
+  ss.getSheets().forEach(function (sh) {
+    var n = sh.getLastRow(), c = sh.getLastColumn(), d = dst.getSheetByName(sh.getName()) || dst.insertSheet(sh.getName());
+    d.clearContents();
+    if (n && c) { d.getRange(1, 1, n, c).setValues(sh.getRange(1, 1, n, c).getValues()); filas += n; }
+  });
+  dst.rename('Respaldo inventario · ' + slot + ' · ' + iso_(ahora).slice(0, 16).replace('T', ' '));
+  props.setProperty('RESPALDO_ULTIMO', JSON.stringify({ fecha: iso_(ahora), copia: slot, filas: filas }));
+  return { copia: slot, filas: filas };
+}
+/** Crea el reloj del respaldo la primera vez (se ejecuta con la cuenta dueña, sin abrir el editor). */
+function asegurarRelojes_() {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('RESPALDO_RELOJ')) return;
+  try {
+    conBloqueo_(function () {
+    if (props.getProperty('RESPALDO_RELOJ')) return;   // otra petición ya lo creó mientras esperábamos
+    ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'respaldoInventario') ScriptApp.deleteTrigger(t); });
+    ScriptApp.newTrigger('respaldoInventario').timeBased().everyDays(1).atHour(3).inTimezone(TZ).create();
+    props.setProperty('RESPALDO_RELOJ', iso_(new Date()));
+    });
+  } catch (e) { Logger.log('Reloj de respaldo: ' + e.message); }
+}
+/** Estado del sistema para el Panel: último respaldo y bloqueos de PIN recientes. */
+function estadoSistema_() {
+  var props = PropertiesService.getScriptProperties(), r = null, hace = Date.now() - 7 * 864e5;
+  try { r = JSON.parse(props.getProperty('RESPALDO_ULTIMO') || 'null'); } catch (e) { r = null; }
+  var bloq = tablaUltimas_('Auditoria', 400).filter(function (a) { return a.accion === 'PIN_BLOQUEO' && new Date(a.fecha).getTime() > hace; })
+    .map(function (a) { return { fecha: iso_(new Date(a.fecha)), usuario: a.usuario, detalle: a.detalle }; });
+  var bloqueados = [];
+  Object.keys(props.getProperties()).forEach(function (k) { if (k.indexOf('FALLOS_') === 0) { try { var f = JSON.parse(props.getProperty(k)); if (f.hasta > Date.now()) bloqueados.push({ id: k.slice(7), hasta: iso_(new Date(f.hasta)) }); } catch (e) { /* nada */ } } });
+  return { respaldo: r, bloqueos: bloq, bloqueados: bloqueados };
 }
 
 function publicoUsuario_(t) {
@@ -1900,14 +2013,14 @@ function agregar_(nombre, obj) {
 /** Agrega muchas filas en una sola escritura (bloquea la hoja lo mínimo). */
 function agregarVarias_(nombre, objs) {
   if (!objs.length) return;
-  var cols = ESQUEMA[nombre], lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
+  var cols = ESQUEMA[nombre];
+  // 0.21.0: dentro de una acción ya está el bloqueo general; antes esto lo soltaba a mitad de la acción
+  conBloqueo_(function () {
     var sh = hoja_(nombre), ini = sh.getLastRow() + 1, faltan = ini + objs.length - 1 - sh.getMaxRows();
     if (faltan > 0) sh.insertRowsAfter(sh.getMaxRows(), faltan);
     sh.getRange(ini, 1, objs.length, cols.length).setValues(objs.map(function (o) { return cols.map(function (c) { return o[c] === undefined ? '' : o[c]; }); }));
     SpreadsheetApp.flush();
-  } finally { lock.releaseLock(); }
+  });
 }
 
 function actualizar_(nombre, fila, cambios) {

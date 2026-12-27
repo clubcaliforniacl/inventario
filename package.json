@@ -1,0 +1,10 @@
+{
+  "name": "inventario-club-california",
+  "private": true,
+  "description": "Control de inventario por pesaje (página estática + Google Apps Script)",
+  "scripts": {
+    "test": "node --test tests/",
+    "check": "node --check apps-script/Code.js && for f in js/*.js; do node --check $f || exit 1; done"
+  },
+  "engines": { "node": ">=18" }
+}

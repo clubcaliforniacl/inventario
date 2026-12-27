@@ -31,15 +31,20 @@ if (!Balanza.disponible()) { $('#chipBal').textContent = 'Sin Bluetooth: use Chr
 const cola = () => jget(K_COLA, []);
 function encolar(accion, datos) {
   const s = CC.sesion();
-  const c = cola(); c.push({ qid: uuid(), accion, datos, cred: { usuario: s.id, pin: s.pin } }); jset(K_COLA, c);
+  const c = cola(); c.push({ qid: uuid(), accion, datos, cred: s.sesion ? { usuario: s.id, sesion: s.sesion } : { usuario: s.id, pin: s.pin } }); jset(K_COLA, c);
   pintarCola(); enviarCola();
 }
-let enviando = false, unoAUno = false;
+let enviando = false, unoAUno = false, avisoSesion = false;
 async function enviarCola() {
   if (enviando) return; enviando = true;
   try {
     for (;;) {
       const c = cola(); if (!c.length) { unoAUno = false; break; }
+      // 0.21.0: si la misma persona volvió a entrar, sus registros pendientes usan la llave nueva (y se borra cualquier PIN viejo)
+      const cur = CC.sesion();
+      if (cur && cur.sesion && c.some(x => x.cred.usuario === cur.id && x.cred.sesion !== cur.sesion)) {
+        c.forEach(x => { if (x.cred.usuario === cur.id) x.cred = { usuario: cur.id, sesion: cur.sesion }; }); jset(K_COLA, c);
+      }
       const it = c[0];
       let lote = [it];
       if (it.accion === 'pesajes_guardar' && !unoAUno) {
@@ -53,6 +58,8 @@ async function enviarCola() {
           guardarActivo();
         } else await llamar(it.accion, it.datos, true, it.cred);
       } catch (e) {
+        if (e.codigo === 'SESION' && !avisoSesion) { avisoSesion = true; const n = (CC.catalogo && CC.catalogo.trabajadoras.find(t => t.id === it.cred.usuario) || {}).nombre || 'la persona';
+          aviso(`Hay registros de ${n} por enviar: su sesión venció. Que ${n} ingrese con su PIN y se enviarán solos.`, 'warn', 12000); }
         if (['RED', 'TOKEN', 'PIN', 'BLOQUEO', 'SESION'].includes(e.codigo) || /servidor/.test(e.message)) throw e; // reintentar más tarde
         if (lote.length > 1) { unoAUno = true; continue; }           // aislar el registro con problema
         jset(K_RECH, jget(K_RECH, []).concat([{ ...it, error: e.message, fecha: new Date().toISOString() }]));
@@ -335,7 +342,7 @@ function pintarActual() {
       <h2>${esc(r.producto)}</h2><p class="mut" style="margin:2px 0 0">${esc(r.id)}${r.categoria ? ' · ' + esc(r.categoria) : ''}</p></div>
       <div class="row">${b ? `<button class="sec sm" id="btnSM" title="No se vendió: repite ${g(b.neto)} g">Sin movimiento</button>` : ''}<button class="sec sm" id="btnMan">Ingresar a mano</button><button class="sec sm" id="btnSalta">Saltar ›</button></div></div>
     ${p ? `<p class="aviso warn" style="margin:0">Ya pesado: ${g(p.neto_g)} g neto. Si lo pesa de nuevo se registrará como <b>corrección</b>.</p>` : ''}
-    <div class="peso" id="pv"><div class="valor" id="vBruto">—<small>g</small></div><span class="chip" id="vEst"></span></div>
+    <div class="peso" id="pv"><div class="valor" id="vBruto">—<small>g</small></div><span class="chip" id="vEst" role="status" aria-live="polite"></span></div>
     <div class="cuenta"><div><span>Peso total</span><b id="cB">—</b></div><div><span>− Recipiente (tara)</span><b>${g(r.tara_g)}</b></div><div class="neto"><span>= Producto (neto)</span><b id="cN">—</b></div></div>
     <p class="mut" style="margin:0">${b ? txtAnterior(b, false) : 'Sin pesaje anterior'}</p>
     <div id="vAl"></div>

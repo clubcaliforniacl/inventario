@@ -1,6 +1,6 @@
 /**
  * Conexión con la balanza KP2048B / KT630B por Web Bluetooth.
- * Protocolo: docs/PROTOCOLO_BALANZA.md
+ * Protocolo de la balanza: descrito en este archivo (paquetes, cabecera y suma de control).
  *
  *   const b = new Balanza();
  *   b.addEventListener('peso',   e => e.detail)   // {g, estable, negativo, hex, t}

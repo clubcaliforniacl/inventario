@@ -1149,6 +1149,14 @@ function listaAlertas(suc, x, TG, B) {
     titulo: `Bajo stock · ${f.producto}`, det: `Mínimo ${cant(f.minimo, f.unidad === 'u')} · CRM ${cant(f.stock_crm, f.unidad === 'u')} · inventario ${f.inventario === null ? 'sin registro' : cant(f.inventario, f.unidad === 'u')}`, quien: [] }));
   const nMov = (st.mov && st.mov.lista || []).length;
   if (nMov) L.push({ id: 'M|' + hoy + '|' + nMov, fecha: hoy, grupo: 'Movimientos', cls: 'warn', titulo: `${nMov} entradas o salidas del CRM por aprobar`, det: 'Se aprueban en Movimientos', quien: [], ir: 'rep' });
+  // 0.21.0: estado del sistema (solo administración lo recibe)
+  const S = D.sistema;
+  if (S) {
+    const r = S.respaldo, viejo = r && Date.now() - new Date(r.fecha) > 36 * 36e5;
+    if (r && viejo) L.push({ id: 'R|' + r.fecha, fecha: hoy, grupo: 'Sistema', cls: 'warn', titulo: 'El respaldo diario no se hizo', det: `Último respaldo: ${fecha(r.fecha)}. Avise a soporte.`, quien: [] });
+    (S.bloqueados || []).forEach(b => L.push({ id: 'B|' + b.id + '|' + b.hasta, fecha: hoy, grupo: 'Sistema', cls: 'bad', titulo: `${nomT(b.id)}: bloqueada por PIN incorrecto`, det: `Hasta ${fecha(b.hasta)}. Si fue ella, puede desbloquearla.`, quien: [], desbloquear: b.id }));
+    (S.bloqueos || []).filter(b => !(S.bloqueados || []).some(x => x.id === b.usuario)).forEach(b => L.push({ id: 'P|' + b.usuario + '|' + b.fecha, fecha: b.fecha.slice(0, 10), grupo: 'Sistema', cls: 'warn', titulo: `${nomT(b.usuario)}: muchos intentos de PIN`, det: `${b.detalle} · ${fecha(b.fecha)}`, quien: [] }));
+  }
   return L.sort((a, b) => b.fecha.localeCompare(a.fecha) || (a.cls === 'bad' ? -1 : 1) - (b.cls === 'bad' ? -1 : 1));
 }
 function abrirAlerta(a, alCambiar) {
@@ -1156,10 +1164,11 @@ function abrirAlerta(a, alCambiar) {
   const w = CC.ventana(a.titulo, `<p style="margin:0">${tag(a.grupo, a.cls)} ${esc(a.det)}</p>
     ${t ? `<div><b>Resultado del turno:</b> ${notasTurno(t)}${listaMotivos(t)}</div>
       <p class="mut" style="margin:0">Apertura: ${t.apertura ? esc(gente(t.apertura).map(nomT).join(', ')) + ' · ' + hora(t.apertura.fin || t.apertura.inicio) : '—'} · Cierre: ${t.cierre ? esc(gente(t.cierre).map(nomT).join(', ')) + ' · ' + hora(t.cierre.fin || t.cierre.inicio) : '—'}${t.sinComparar ? ' · merma aún sin comparar con el CRM' : ` · vendido ${g(t.vend)} g`}</p>` : ''}
-    <div class="row" style="gap:8px">${t ? '<button id="alVer">Ver e imprimir el turno</button>' : ''}${a.ir ? '<button id="alIr">Ir</button>' : ''}<button class="sec" id="alRev">${rev ? 'Volver a pendiente' : 'Marcar como revisada'}</button></div>`);
+    <div class="row" style="gap:8px">${t ? '<button id="alVer">Ver e imprimir el turno</button>' : ''}${a.ir ? '<button id="alIr">Ir</button>' : ''}${a.desbloquear ? '<button id="alDes">Desbloquear</button>' : ''}<button class="sec" id="alRev">${rev ? 'Volver a pendiente' : 'Marcar como revisada'}</button></div>`);
   const q = s => w.el.querySelector(s);
   if (q('#alVer')) q('#alVer').onclick = () => { w.cerrar(); st.res = { per: 'otro', turno: t.per === 'DIA' ? '' : t.per, mov: false, desde: t.fecha, hasta: t.fecha }; irA('res'); };
   if (q('#alIr')) q('#alIr').onclick = () => { w.cerrar(); irA(a.ir); };
+  if (q('#alDes')) q('#alDes').onclick = async () => { try { await llamar('pin_desbloquear', { id: a.desbloquear }); w.cerrar(); aviso('Desbloqueada ✔', 'ok'); marcarRev(a.id, true); alCambiar(); } catch (e) { aviso(e.message, 'bad', 7000); } };
   q('#alRev').onclick = () => { marcarRev(a.id, !rev); w.cerrar(); alCambiar(); };
 }
 function htmlAlertas(L) {
@@ -1207,7 +1216,7 @@ function vHoy(v, x) {
     <h3 class="inv-h">Aperturas y cierres de hoy</h3>
     <div class="row" style="gap:6px">${chipsHoy || '<span class="mut">Hoy no hay procedimientos programados.</span>'}</div>
     ${compHoy.length ? `<p class="${compMal.length ? 'aviso warn' : 'aviso ok'}" style="margin:10px 0 0">${compMal.length ? `<b>${compMal.length} de ${compHoy.length}</b> productos registrados hoy no coinciden con el stock online del CRM a esa hora.` : `Lo registrado hoy coincide con el stock online del CRM (${compHoy.length} productos) ✔`} <a href="#" data-ir="inv">Ver inventario del día</a></p>` : ''}
-    <h3 class="inv-h" style="margin-top:20px">Alertas <span class="mut">(toque una para ver el detalle)</span></h3>${htmlAlertas(L)}
+    <h3 class="inv-h" style="margin-top:20px">Alertas <span class="mut">(toque una para ver el detalle)</span></h3>${htmlAlertas(L)}${st.D.sistema ? `<p class="mut" style="margin-top:10px">Respaldo de la planilla: ${st.D.sistema.respaldo ? 'último ' + fecha(st.D.sistema.respaldo.fecha) + ' (copia «' + esc(st.D.sistema.respaldo.copia) + '»)' : 'el primero se hará esta noche a las 03:00'}.</p>` : ''}
     <h3 class="inv-h" style="margin-top:20px">Últimos turnos <span class="mut">(resultado de gestión)</span></h3>
     ${ult.length ? tabla([{ h: 'Turno', v: t => `<b style="white-space:nowrap">${esc(diaTxt(t.fecha))}</b> ${esc(PER_TXT[t.per])}` },
       { h: 'Quiénes', v: t => esc(t.personas.map(nomT).join(', ')) }, { h: 'Resultado', v: t => `<div>${notasTurno(t)}${listaMotivos(t)}</div>` },

@@ -31,6 +31,7 @@
       getLastColumn: () => rows().reduce((m, r) => Math.max(m, r.length), 0),
       getMaxRows: () => 1e6, insertRowsAfter() {}, setFrozenRows() {},
       deleteRow(n) { rows().splice(n - 1, 1); persist(); },
+      clearContents() { rows().length = 0; persist(); },
       getRange(r, c, nr = 1, nc = 1) {
         return {
           getValues: () => rows().slice(r - 1, r - 1 + nr).map(row => { const o = []; for (let j = 0; j < nc; j++) o.push(dec(row[c - 1 + j] === undefined ? '' : row[c - 1 + j])); return o; }),
@@ -44,8 +45,19 @@
   const ss = {
     setSpreadsheetTimeZone() {},
     getSheetByName: n => db.sheets[n] ? Sheet(n) : null,
+    getSheets: () => db.order.map(Sheet),
     insertSheet(n) { db.sheets[n] = []; db.order.push(n); persist(); return Sheet(n); }
   };
+  // Copias de respaldo en memoria (planillas aparte)
+  const copias = {};
+  function Copia(id, nombre) {
+    const hojas = {};
+    return { id, nombre, hojas, getId: () => id, rename(n) { this.nombre = n; },
+      getSheetByName: n => hojas[n] ? hojaCopia(hojas, n) : null, insertSheet(n) { hojas[n] = []; return hojaCopia(hojas, n); } };
+  }
+  function hojaCopia(hojas, n) {
+    return { clearContents() { hojas[n] = []; }, getRange: (r, c, nr, nc) => ({ setValues(v) { hojas[n] = v.map(f => f.slice()); } }) };
+  }
 
   // SHA-256 síncrono (Apps Script lo entrega síncrono; crypto.subtle es asíncrono)
   function sha256(str) {
@@ -78,17 +90,23 @@
     const p = {}; new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
       .formatToParts(d).forEach(x => p[x.type] = x.value);
     if (fmt === 'yyyy-MM-dd') return `${p.year}-${p.month}-${p.day}`;
+    if (fmt === 'u') { const w = new Date(`${p.year}-${p.month}-${p.day}T12:00:00Z`).getUTCDay(); return String(w || 7); }   // 1 = lunes … 7 = domingo
     return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}`;
   }
   const cache = {};
   const g = {
-    SpreadsheetApp: { getActiveSpreadsheet: () => ss, flush() {} },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ss, flush() {},
+      create(n) { const id = 'copia' + Object.keys(copias).length; copias[id] = Copia(id, n); return copias[id]; },
+      openById(id) { if (!copias[id]) throw new Error('No existe'); return copias[id]; } },
+    ScriptApp: { relojes: [], getProjectTriggers() { return this.relojes.map(f => ({ getHandlerFunction: () => f })); }, deleteTrigger() {},
+      newTrigger(f) { const R = this.relojes, b = { timeBased: () => b, everyDays: () => b, atHour: () => b, inTimezone: () => b, everyMinutes: () => b, create() { R.push(f); } }; return b; } },
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => db.props[k] || null, setProperty(k, v) { db.props[k] = v; persist(); },
-      setProperties(o) { Object.assign(db.props, o); persist(); }, deleteProperty(k) { delete db.props[k]; persist(); } }) },
+      setProperties(o) { Object.assign(db.props, o); persist(); }, deleteProperty(k) { delete db.props[k]; persist(); }, getProperties: () => Object.assign({}, db.props) }) },
     CacheService: { getScriptCache: () => ({
       get: k => cache[k] && cache[k].exp > Date.now() ? cache[k].v : null,
       put(k, v, s) { cache[k] = { v, exp: Date.now() + s * 1000 }; }, remove(k) { delete cache[k]; } }) },
-    LockService: { getScriptLock: () => ({ waitLock() {}, releaseLock() {} }) },
+    // El bloqueo detecta usos anidados (en Google, esperar un bloqueo que ya se tiene puede trabar la petición)
+    LockService: { tomado: false, getScriptLock() { const L = this; return { waitLock() { if (L.tomado) throw new Error('Bloqueo anidado'); L.tomado = true; }, tryLock() { if (L.tomado) return false; L.tomado = true; return true; }, releaseLock() { L.tomado = false; } }; } },
     ContentService: { MimeType: { JSON: 'json' }, createTextOutput: s => ({ setMimeType() { return this; }, getContent: () => s }) },
     Utilities: {
       getUuid: () => crypto.randomUUID(), formatDate,
@@ -98,7 +116,10 @@
   };
   Object.assign(root, g);
   const api = {
-    reset() { db = { sheets: {}, order: [], props: {} }; persist(); },
+    reset() { db = { sheets: {}, order: [], props: {} }; Object.keys(copias).forEach(k => delete copias[k]); persist(); },
+    copias: () => copias,
+    /** Llama a doGet como lo haría Google */
+    get(q) { return JSON.parse(root.doGet({ parameter: q }).getContent()); },
     dump: () => db,
     /** Llama a doPost como lo haría Google y devuelve el objeto de respuesta */
     call(req) { return JSON.parse(root.doPost({ postData: { contents: JSON.stringify(req) } }).getContent()); }
