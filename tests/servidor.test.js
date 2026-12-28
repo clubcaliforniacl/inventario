@@ -53,6 +53,23 @@ test('la sesión vencida se rechaza', () => {
   assert.equal(pedir('recipientes_listar', {}, s).codigo, 'SESION');
 });
 
+test('0.24.0: solo Felipe puede mantener la sesión; Salir y cambiar el PIN la anulan', () => {
+  iniciar();
+  const P = PropertiesService.getScriptProperties();
+  const login = (id, datos) => pedir('login', datos, { usuario: id, pin: '1111' });
+  const dias = r => (JSON.parse(P.getProperty(claveSesion_(r.sesion))).exp - Date.now()) / 864e5;
+  const f = login(IDS.felipe, { mantener: true }), f2 = login(IDS.felipe, { mantener: true });
+  assert.equal(f.sesion_fija, true); assert.ok(dias(f) > 179 && dias(f) <= 180);
+  const n = login(IDS.felipe, {}); assert.equal(n.sesion_fija, false); assert.ok(dias(n) < 1, 'sin marcar, dura como siempre');
+  for (const id of [IDS.daniel, IDS.trab]) { const r = login(id, { mantener: true }); assert.equal(r.sesion_fija, false); assert.ok(dias(r) < 1); }
+  const c = r => ({ usuario: IDS.felipe, sesion: r.sesion });
+  assert.ok(pedir('salir', {}, c(f)).ok);
+  assert.equal(pedir('recipientes_listar', {}, c(f)).codigo, 'SESION', 'salir la anula');
+  assert.ok(pedir('recipientes_listar', {}, c(f2)).ok, 'el otro equipo sigue abierto');
+  assert.ok(pedir('cambiar_pin', { pin_nuevo: '2222' }, c(n)).ok);
+  assert.equal(pedir('recipientes_listar', {}, c(f2)).codigo, 'SESION', 'cambiar el PIN cierra los demás equipos');
+});
+
 test('PIN incorrecto: 5 intentos bloquean y queda en auditoría; administración desbloquea', () => {
   iniciar();
   for (let i = 0; i < 5; i++) assert.equal(pedir('login', {}, { usuario: IDS.trab, pin: '9999' }).codigo, 'PIN');

@@ -75,7 +75,7 @@ async function iniciar() {
   $('#usuario').textContent = st.user.nombre; $('#btnSalir').classList.remove('hidden');
   render(); await cargar();
 }
-$('#btnSalir').onclick = () => { CC.cerrarSesion(); location.reload(); };
+$('#btnSalir').onclick = () => { CC.salir(); };
 
 async function cargar() {
   $('#vista').innerHTML = '<p class="mut" role="status">Cargando datos… (puede tardar unos segundos)</p>';

@@ -25,7 +25,7 @@ async function iniciar() {
   render();
   await cargar();
 }
-$('#btnSalir').onclick = () => { CC.cerrarSesion(); location.reload(); };
+$('#btnSalir').onclick = () => { CC.salir(); };
 $('#btnPin').onclick = CC.cambiarPin;
 
 const esAdmin = () => st.user && st.user.rol === 'ADMIN';

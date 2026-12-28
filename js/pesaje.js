@@ -108,7 +108,7 @@ async function iniciar() {
 }
 $('#btnSalir').onclick = async () => {
   if (st.vista === 'pesaje' && !(await confirmar('¿Salir?', 'El procedimiento queda abierto y se puede continuar después.', { si: 'Salir' }))) return;
-  CC.cerrarSesion(); location.reload();
+  CC.salir();
 };
 
 async function cargarEstado(procId) {
@@ -606,7 +606,7 @@ function entregar(faltan, hechos) {
     <p class="mut" id="finCola"></p><button class="big" id="fSalir">Cerrar sesión</button></section></main>`;
   const fc = () => { const n = cola().length; const el = $('#finCola'); if (el) el.textContent = n ? `Enviando ${n} registros… no cierre esta ventana hasta que diga "Todo enviado".` : 'Todo enviado ✔'; };
   fc(); const t = setInterval(() => { if (!$('#finCola')) return clearInterval(t); fc(); }, 1000);
-  $('#fSalir').onclick = () => { CC.cerrarSesion(); location.reload(); };
+  $('#fSalir').onclick = () => { CC.salir(); };
 }
 
 /** Lista corta de lo que falta: nombres de lo que se pesa; lo que se cuenta, por nombre solo si son pocos. */
@@ -861,7 +861,7 @@ function terminar() {
       const ft = $('#fTras'); if (ft) ft.disabled = n > 0; };
     if (apSig) $('#fTras').onclick = () => traspaso(apSig, { tipo: st.proc.tipo, turno: st.proc.turno, procedimiento: { trabajadora: st.user.nombre } });
     fc(); const t = setInterval(() => { if (!$('#finCola')) return clearInterval(t); fc(); }, 1000);
-    $('#fSalir').onclick = () => { CC.cerrarSesion(); location.reload(); };
+    $('#fSalir').onclick = () => { CC.salir(); };
     $('#fVolver').onclick = () => { st.ceroOk = false; pantallaInicio(); };
   };
 }

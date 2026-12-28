@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.23.0';
+var VERSION = '0.24.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -237,7 +237,8 @@ var ACCIONES = {
   // acción: [nivel requerido, función]  · nivel: EQUIPO (solo token) | USUARIO | ADMIN
   ping: ['EQUIPO', function () { return { version: VERSION, hora: iso_(new Date()) }; }],
   catalogo: ['EQUIPO', accCatalogo_],
-  login: ['USUARIO', function (d, u) { return { usuario: publicoUsuario_(u), sesion: u.sesion_nueva || '', sesion_expira: u.sesion_expira || '' }; }],
+  login: ['USUARIO', function (d, u) { return { usuario: publicoUsuario_(u), sesion: u.sesion_nueva || '', sesion_expira: u.sesion_expira || '', sesion_fija: !!u.sesion_fija }; }],
+  salir: ['USUARIO', function (d, u) { if (u.sesion_actual) PropertiesService.getScriptProperties().deleteProperty(u.sesion_actual); return {}; }, 'SIN_BLOQUEO'],   // 0.24.0: «Salir» anula la llave también en el servidor
   cambiar_pin: ['USUARIO', accCambiarPin_],
   pin_desbloquear: ['ADMIN', accDesbloquear_],   // 0.21.0
   recipientes_listar: ['USUARIO', accRecipientesListar_],
@@ -292,7 +293,7 @@ function manejar_(req) {
     var usuario = null;
     if (def[0] !== 'EQUIPO') {
       usuario = req.sesion ? verificarSesion_(req.usuario, req.sesion) : verificarUsuario_(req.usuario, req.pin);
-      if (req.accion === 'login' && !req.sesion) { var sn = crearSesion_(usuario.id, usuario.pin_hash); usuario.sesion_nueva = sn.token; usuario.sesion_expira = sn.expira; }
+      if (req.accion === 'login' && !req.sesion) { var fija = !!(req.datos && req.datos.mantener === true) && SESION_FIJA_USUARIOS.indexOf(usuario.id) >= 0, sn = crearSesion_(usuario.id, usuario.pin_hash, fija); usuario.sesion_fija = fija; usuario.sesion_nueva = sn.token; usuario.sesion_expira = sn.expira; }
       delete usuario.pin_hash;
       if (def[0] === 'ADMIN' && usuario.rol !== 'ADMIN') return { ok: false, error: 'Solo administración puede hacer esto', codigo: 'PERMISO' };
     }
@@ -323,7 +324,8 @@ function accCatalogo_() {
     trabajadoras: tabla_('Trabajadoras').filter(function (t) { return verdad_(t.activa); })
       .map(function (t) { return { id: t.id, nombre: t.nombre, sucursales: lista_(t.sucursales), rol: t.rol }; }),
     config: config_(),
-    ventas_turno: VENTAS_TURNO_USUARIOS
+    ventas_turno: VENTAS_TURNO_USUARIOS,
+    sesion_fija: SESION_FIJA_USUARIOS
   };
 }
 
@@ -2037,22 +2039,24 @@ function conBloqueo_(fn) {
 }
 
 /* ---------- 0.21.0: sesiones. El PIN se usa solo al entrar; después la tablet envía una llave temporal. ---------- */
+var SESION_FIJA_DIAS = 180;   // 0.24.0: «Mantener mi sesión abierta en este equipo», solo para SESION_FIJA_USUARIOS
+var SESION_FIJA_USUARIOS = CAJA_USUARIOS;
 var SESION_HORAS = 20;   // alcanza para enviar lo que quedó en cola aunque se corte internet un turno completo
 function claveSesion_(token) { return 'SES_' + hashPin_('SESION', String(token)).slice(0, 40); }   // se guarda el resumen, no la llave
-function crearSesion_(id, pinHash) {
+function crearSesion_(id, pinHash, fija) {
   return conBloqueo_(function () {
     // dentro del bloqueo: si el PIN cambió o la persona se desactivó entre la verificación y ahora, no se crea la sesión
     var t = buscar_('Trabajadoras', 'id', id);
     if (!t || !verdad_(t.activa) || (pinHash && t.pin_hash !== pinHash)) throw error_('PIN incorrecto', 'PIN');
-    return crearSesionSinBloqueo_(id);
+    return crearSesionSinBloqueo_(id, fija);
   });
 }
-function crearSesionSinBloqueo_(id) {
+function crearSesionSinBloqueo_(id, fija) {
   var props = PropertiesService.getScriptProperties(), ahora = Date.now(), token = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
   // limpieza: sesiones vencidas
   var todas = props.getProperties();
   Object.keys(todas).forEach(function (k) { if (k.indexOf('SES_') === 0) { try { if (JSON.parse(todas[k]).exp < ahora) props.deleteProperty(k); } catch (e) { props.deleteProperty(k); } } });
-  var exp = ahora + SESION_HORAS * 36e5;
+  var exp = ahora + (fija ? SESION_FIJA_DIAS * 24 : SESION_HORAS) * 36e5;
   props.setProperty(claveSesion_(token), JSON.stringify({ u: id, exp: exp }));
   return { token: token, expira: iso_(new Date(exp)) };
 }

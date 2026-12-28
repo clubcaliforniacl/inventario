@@ -2,7 +2,7 @@
  * Funciones comunes: configuración del equipo, llamadas al servidor, sesión, acceso con PIN y avisos.
  */
 const CC = (() => {
-  const PAG_VER = '0.23.0';  // versión de la página (debe coincidir con ?v= en los .html)
+  const PAG_VER = '0.24.0';  // versión de la página (debe coincidir con ?v= en los .html)
   const CFG_KEY = 'cc_cfg', SES_KEY = 'cc_ses', SES_MIN = 30;
 
   /* ---------- utilidades ---------- */
@@ -75,12 +75,21 @@ const CC = (() => {
   function sesion() {
     try {
       const s = JSON.parse(sessionStorage.getItem(SES_KEY));
-      if (!s || Date.now() - s.t > SES_MIN * 60000) { sessionStorage.removeItem(SES_KEY); return null; }
-      return s;
+      if (s && Date.now() - s.t <= SES_MIN * 60000) return s;
+      sessionStorage.removeItem(SES_KEY);
+      // 0.24.0: sesión mantenida en este equipo (la autoriza el servidor); dura aunque se cierre la aplicación
+      const f = JSON.parse(localStorage.getItem(SES_KEY));
+      return f && f.fija && f.sesion ? f : null;
     } catch (e) { return null; }
   }
-  function tocarSesion() { const s = sesion(); if (s) { s.t = Date.now(); sessionStorage.setItem(SES_KEY, JSON.stringify(s)); } }
-  function cerrarSesion() { sessionStorage.removeItem(SES_KEY); }
+  function tocarSesion() { const s = sesion(); if (s && !s.fija) { s.t = Date.now(); sessionStorage.setItem(SES_KEY, JSON.stringify(s)); } }
+  function cerrarSesion() { sessionStorage.removeItem(SES_KEY); localStorage.removeItem(SES_KEY); }
+  /** Botón Salir: una sesión mantenida se anula también en el servidor (sin internet, igual se cierra en este equipo). */
+  async function salir() {
+    const s = sesion(); cerrarSesion();
+    if (s && s.fija) await Promise.race([llamar('salir', {}, true, { usuario: s.id, sesion: s.sesion }).catch(() => {}), new Promise(r => setTimeout(r, 4000))]);
+    location.reload();
+  }
 
   /* ---------- avisos y ventanas ---------- */
   function aviso(texto, tipo = '', ms = 3500) {
@@ -165,7 +174,7 @@ const CC = (() => {
         <div class="card"><h1>¿Quién eres?</h1>${cfg().url === 'demo' ? '<p class="mut">Modo demostración: PIN de administración 0000 · trabajadoras 1234</p>' : ''}
         <div class="nombres" style="margin-top:14px">${lista.map(t => `<button data-id="${esc(t.id)}">${esc(t.nombre)}</button>`).join('')}</div></div>
         <div class="card hidden" id="pinCard"><h2 id="pinNom"></h2><p class="mut">Ingresa tu PIN de 4 dígitos</p>
-          <div class="pin-dots" role="status" aria-live="polite" aria-label="0 de 4 números">${'<span></span>'.repeat(4)}</div><p id="pinMsg" role="alert" style="color:var(--bad);text-align:center;min-height:1.5em;margin:0"></p>
+          <div class="pin-dots" role="status" aria-live="polite" aria-label="0 de 4 números">${'<span></span>'.repeat(4)}</div><label class="row hidden" id="pinFija" style="justify-content:center;font-weight:500"><input type="checkbox" id="chkFija" style="min-height:auto;width:22px;height:22px"> Mantener mi sesión abierta en este equipo</label><p id="pinMsg" role="alert" style="color:var(--bad);text-align:center;min-height:1.5em;margin:0"></p>
           <div class="teclado">${[1,2,3,4,5,6,7,8,9].map(n => `<button data-n="${n}">${n}</button>`).join('')}<button data-n="x" aria-label="Borrar">⌫</button><button data-n="0">0</button><button data-n="volver" class="sm" aria-label="Volver">Volver</button></div>
         </div></div>`;
       let elegido = null, pin = '';
@@ -174,6 +183,7 @@ const CC = (() => {
         const b = e.target.closest('button[data-id]'); if (!b) return;
         elegido = lista.find(t => t.id === b.dataset.id); pin = ''; dots();
         $('#pinNom', cont).textContent = elegido.nombre; $('#pinMsg', cont).textContent = '';
+        $('#chkFija', cont).checked = false; $('#pinFija', cont).classList.toggle('hidden', !(catalogo.sesion_fija || []).includes(elegido.id));
         $('#pinCard', cont).classList.remove('hidden'); $('#pinCard', cont).scrollIntoView({ block: 'center' });
       };
       let entrando = false;
@@ -186,10 +196,12 @@ const CC = (() => {
           entrando = true; const msg = $('#pinMsg', cont); msg.style.color = 'var(--mut)'; msg.textContent = 'Entrando…';
           cont.querySelectorAll('.teclado button, .nombres button').forEach(b => { b.disabled = true; });
           try {
-            const r = await llamar('login', {}, true, { usuario: elegido.id, pin });
+            const r = await llamar('login', { mantener: $('#chkFija', cont).checked }, true, { usuario: elegido.id, pin });
             // 0.21.0: el PIN no se guarda; solo la llave temporal (si el servidor es anterior, se guarda como antes)
             const ses = Object.assign(r.sesion ? { sesion: r.sesion } : { pin }, { t: Date.now() }, r.usuario);
-            sessionStorage.setItem(SES_KEY, JSON.stringify(ses));
+            cerrarSesion();
+            if (r.sesion_fija && r.sesion) { ses.fija = true; localStorage.setItem(SES_KEY, JSON.stringify(ses)); }
+            else sessionStorage.setItem(SES_KEY, JSON.stringify(ses));
             document.removeEventListener('keydown', teclas);
             ok(ses);
           } catch (e) { cerrarSesion(); pin = ''; dots(); const msg = $('#pinMsg', cont); msg.style.color = 'var(--bad)'; msg.textContent = e.message; }
@@ -243,5 +255,5 @@ const CC = (() => {
     top.insertBefore(b, top.querySelector('.brand') ? top.querySelector('.brand').nextSibling : null);
   });
   window.addEventListener('appinstalled', () => { const b = document.getElementById('btnInstalar'); if (b) b.remove(); });
-  return { pesos, montoDe, campoMonto, PAG_VER, $, esc, g, esU, cant, fecha, diasDesde, cfg, guardarCfg, llamar, sesion, cerrarSesion, tocarSesion, sucursalEquipo, aviso, ventana, confirmar, requerirSesion, cambiarPin, catalogo: null };
+  return { pesos, montoDe, campoMonto, PAG_VER, $, esc, g, esU, cant, fecha, diasDesde, cfg, guardarCfg, llamar, sesion, cerrarSesion, salir, tocarSesion, sucursalEquipo, aviso, ventana, confirmar, requerirSesion, cambiarPin, catalogo: null };
 })();

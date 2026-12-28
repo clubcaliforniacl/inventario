@@ -43,6 +43,7 @@ La página y el servidor pueden tener versiones distintas. Cada uno acepta los p
 ## Seguridad
 
 - El PIN solo viaja al entrar. Después, la tablet usa una **llave temporal de 20 horas**, que el servidor guarda de forma que no se puede leer.
+- **Sesión mantenida (0.24.0):** solo el administrador general puede marcar «Mantener mi sesión abierta en este equipo» al entrar. Dura 180 días en ese equipo. «Salir» la anula. Si se pierde un equipo, cambiar el PIN desde otro cierra esa sesión. No marcarla en equipos compartidos.
 - Cambiar el PIN de alguien, o desactivarla, cierra sus sesiones en todos los equipos.
 - **Intentos de PIN fallidos:**
   - 5 bloquean 5 minutos, 10 bloquean 1 hora y 15 bloquean 24 horas.
