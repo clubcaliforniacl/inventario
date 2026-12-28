@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.21.0';
+var VERSION = '0.21.1';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -481,7 +481,9 @@ function accTrabajadoraGuardar_(d, u) {
 /* ====================== Procedimientos y pesajes (etapa 6) ====================== */
 
 // 0.20.6: días especiales (feriados) con otro horario que el de su día de la semana: 'SUCURSAL|AAAA-MM-DD': 'UNICO' | 'AM+PM' | 'NINGUNO'
-var TURNOS_FECHA = { 'VIT|2026-12-24': 'UNICO' };
+// 0.21.1: 25-12 y 01-01 sin turno (decisión de Dirección, 26-12-2026). VDM está en pausa; se carga igual por si se reactiva.
+var TURNOS_FECHA = { 'VIT|2026-12-24': 'UNICO', 'VIT|2026-12-25': 'NINGUNO', 'VIT|2027-01-01': 'NINGUNO',
+  'VDM|2026-12-25': 'NINGUNO', 'VDM|2027-01-01': 'NINGUNO' };
 var FILAS_RECIENTES = 6000; // los procedimientos en curso y sus pesajes están siempre entre las últimas filas
 
 function secuenciaDia_(sucursal_id, fecha) {
@@ -960,7 +962,8 @@ function aprobarAutomatico_(ahora) {
 /** Horas de aprobación automática del día: antes de cada cierre. */
 function horasAutoCrm_(suc, fecha) {
   var ult = secuenciaDia_(suc, fecha).pop();
-  return ult && ult[1] === 'UNICO' ? HORAS_AUTO_CRM.UNICO : HORAS_AUTO_CRM.NORMAL;
+  if (!ult) return [];   // 0.21.1: día sin turno (NINGUNO): no hay cierres, no hay aprobación automática
+  return ult[1] === 'UNICO' ? HORAS_AUTO_CRM.UNICO : HORAS_AUTO_CRM.NORMAL;
 }
 /** Aprueba o descarta. Cantidad y tipo se vuelven a leer del CRM: no se confía en lo que manda la página. */
 function accCrmMovResolver_(d, u) {
