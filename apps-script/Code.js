@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.22.0';
+var VERSION = '0.22.1';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -90,7 +90,7 @@ var VENTAS_TURNO_USUARIOS = ['TD602D5', 'TEAC528'];   // 0.20.3: Felipe y Christ
 var APRUEBAN_CRM_USUARIOS = ['TD602D5'];
 /** 0.16.0: únicos usuarios que ven el efectivo y registran retiros. */
 var CAJA_USUARIOS = ['TD602D5'];
-// 0.20.5: ven el efectivo sin poder cambiarlo, con los datos cortados a las 22:30 del último día cerrado (Daniel)
+// 0.20.5: ven el efectivo sin poder corregirlo (Daniel). 0.22.1: en tiempo real; registran retiros, pero no corrigen ni anulan
 var CAJA_LECTURA = ['TAE3C83'];
 var CAJA_CORTE_HORA = '22:30';
 /** 0.18.0: quiénes pueden borrar un procedimiento hecho por error (solo el último de cada sucursal). */
@@ -817,7 +817,7 @@ function cajaVigente_(suc) {
  */
 function accCajaVer_(d, u) {
   exigirCaja_(u, true); exigirSucursal_(u, d.sucursal_id);
-  var corte = CAJA_USUARIOS.indexOf(u.id) < 0 ? (d.al_momento ? new Date() : cajaCorte_(new Date())) : null;   // 0.20.5: solo lectura → datos hasta el corte; 0.20.7: o hasta ahora si tocó Actualizar
+  var corte = null;   // 0.22.1: Daniel también ve en tiempo real (antes: hasta el corte de las 22:30). Corregir y anular siguen solo para Felipe.   // 0.20.5: solo lectura → datos hasta el corte; 0.20.7: o hasta ahora si tocó Actualizar
   var r = rangoFechas_(d), todo = cajaVigente_(d.sucursal_id).filter(function (c) { return !corte || c.t <= corte; }), procs = {}, prueba = r.hasta < INICIO_OFICIAL;
   var vig = todo.filter(function (c) { return (fechaOp_(c.t) < INICIO_OFICIAL) === prueba; });   // la prueba no se encadena con lo oficial
   var conteos = vig.filter(function (c) { return c.tipo === 'CONTEO'; }), retiros = vig.filter(function (c) { return c.tipo === 'RETIRO'; });

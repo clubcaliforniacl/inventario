@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="es-CL">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; manifest-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Documentos · Club California</title>
+<link rel="manifest" href="app.webmanifest">
+<link rel="icon" href="icono-192.png">
+<link rel="apple-touch-icon" href="icono-180.png">
+<meta name="theme-color" content="#0f2236">
+<meta name="apple-mobile-web-app-title" content="Documentos">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;background:#0f2236;color:#f5f0eb;font:18px/1.45 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;padding:24px}
+main{width:100%;max-width:380px;text-align:center}
+img{width:132px;height:132px;border-radius:28px;border:1px solid #33506e}
+h1{font:700 30px/1.2 Georgia,serif;margin:18px 0 26px}
+a,button{display:block;width:100%;min-height:54px;padding:13px 18px;border-radius:12px;font:700 18px/1.4 inherit;font-family:inherit;cursor:pointer;text-decoration:none;border:2px solid #e4d5c0}
+a{background:#e4d5c0;color:#0f2236}
+button{background:transparent;color:#f5f0eb;margin-top:14px}
+a:focus-visible,button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+p{margin:20px 0 0;font-size:16px;color:#d9d3ca}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<img src="icono-512.png" alt="">
+<h1>Documentos de socios</h1>
+<a id="entrar" href="https://script.google.com/macros/s/AKfycbx5FStJruoGYat0-_mmlwX9c6-t4t8T5s3nYJ95pXIp_Qa-AHUCtqP6A-A1IVnqkmKU/exec">Entrar al panel</a>
+<button id="instalar" type="button" hidden>Instalar en este equipo</button>
+<p id="nota" role="status" hidden></p>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

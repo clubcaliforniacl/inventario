@@ -78,7 +78,7 @@ test('efectivo: Daniel ve y registra retiros, pero no anula; Felipe sí', () => 
   iniciar();
   const d = entrar(IDS.daniel), f = entrar(IDS.felipe);
   const v = pedir('caja_ver', { sucursal_id: 'VIT', al_momento: true }, d);
-  assert.ok(v.ok, v.error); assert.ok(v.corte, 'Daniel ve con corte');
+  assert.ok(v.ok, v.error); assert.equal(v.corte, '', 'Daniel ve en tiempo real (0.22.1)');
   assert.equal(pedir('caja_retiro', { id: 'r1', sucursal_id: 'VIT', monto: 5000, retirado_por: IDS.daniel }, d).ok, true);
   assert.equal(pedir('caja_anular', { id: 'r1', motivo: 'prueba' }, d).codigo, 'PERMISO');
   assert.equal(pedir('caja_corregir', { id: 'r1', billetes: 1, monedas: 0, motivo: 'x' }, d).codigo, 'PERMISO');
@@ -251,4 +251,17 @@ test('0.22.0: a las 9:30 avisa si el efectivo de la apertura no cuadra con el ci
     agregar_('Caja', { id: 'C3', fecha_hora: t(hoy, '08:55'), sucursal_id: 'VIT', procedimiento_id: 'P2', tipo: 'CONTEO', monto: 100000, billetes: 90000, monedas: 10000, trabajadora_id: IDS.trab, anula_id: 'C2', motivo: 'recontado', registrado: t(hoy, '08:55') });
     assert.equal(soloLectura_(() => revisarCajaApertura_('VIT', hoy, t(hoy, '09:31'))), null, 'si cuadra, no avisa');
   } finally { crmListo_ = crmAntes; delete global.crmEfectivo_; }
+});
+
+test('0.22.1: Daniel ve el efectivo en tiempo real y registra retiros, pero no corrige ni anula', () => {
+  iniciar();
+  const d = entrar(IDS.daniel), hoy = fechaOp_(new Date());
+  agregar_('Procedimientos', { id: 'P9', sucursal_id: 'VIT', fecha_operacional: hoy, tipo: 'APERTURA', turno: 'AM', estado: 'COMPLETO', trabajadora_id: IDS.trab, inicio: new Date(Date.now() - 2e5), fin: new Date(Date.now() - 1e5) });
+  agregar_('Caja', { id: 'C9', fecha_hora: new Date(Date.now() - 6e4), sucursal_id: 'VIT', procedimiento_id: 'P9', tipo: 'CONTEO', monto: 5000, billetes: 5000, monedas: 0, trabajadora_id: IDS.trab, registrado: new Date() });
+  const r = pedir('caja_ver', { sucursal_id: 'VIT', desde: hoy, hasta: hoy }, d);
+  assert.ok(r.ok, r.error); assert.equal(r.corte, '', 'sin corte de las 22:30');
+  assert.equal(r.conteos.length, 1, 've el conteo de recién');
+  assert.ok(pedir('caja_retiro', { id: 'R9', sucursal_id: 'VIT', monto: 1000, retirado_por: IDS.daniel }, d).ok);
+  assert.equal(pedir('caja_anular', { id: 'R9', motivo: 'x' }, d).codigo, 'PERMISO');
+  assert.equal(pedir('caja_corregir', { id: 'C9', billetes: 1, monedas: 0, motivo: 'x' }, d).codigo, 'PERMISO');
 });
