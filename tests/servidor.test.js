@@ -176,3 +176,16 @@ test('borrar un procedimiento guarda la copia sin soltar el bloqueo a mitad de l
   assert.ok(tabla_('Borrados').length >= 1);
   assert.equal(LockService.tomado, false);
 });
+
+test('0.21.1: el Panel carga sin tomar el candado (no detiene a las tablets)', () => {
+  iniciar();
+  const s = entrar(IDS.felipe);
+  LockService.tomado = true;   // otra petición está guardando un pesaje
+  try {
+    const r = pedir('panel_datos', {}, s);
+    assert.ok(r.ok, r.error);
+    assert.ok(Array.isArray(r.trabajadoras) && r.trabajadoras.length >= 3);
+    assert.equal(typeof r.tiempos_ms.total, 'number');
+  } finally { LockService.tomado = false; }
+  assert.equal(TABLAS_LECTURA_, null, 'la lectura en memoria se limpia al terminar');
+});

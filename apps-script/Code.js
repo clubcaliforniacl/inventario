@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.21.1';
+var VERSION = '0.21.4';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -261,7 +261,7 @@ var ACCIONES = {
   procedimiento_entregar: ['USUARIO', accProcEntregar_],
   reposicion_registrar: ['ADMIN', accReposicionRegistrar_],
   reposicion_anular: ['ADMIN', accReposicionAnular_],
-  panel_datos: ['ADMIN', accPanelDatos_],
+  panel_datos: ['ADMIN', accPanelDatos_, 'SIN_BLOQUEO'],   // 0.21.1: solo lee; así no detiene a las tablets mientras carga
   bajo_stock: ['ADMIN', accBajoStock_, 'SIN_BLOQUEO'],   // 0.19.0
   stock_ahora: ['ADMIN', accStockAhora_, 'SIN_BLOQUEO'],   // 0.20.0
   turnos_guardar: ['ADMIN', accTurnosGuardar_],
@@ -1168,7 +1168,9 @@ function rangoFechas_(d) {
 function enRango_(v, r) { var f = v instanceof Date ? fechaOp_(v) : String(v).slice(0, 10); return f >= r.desde && f <= r.hasta; }
 
 /** Todo lo que el panel necesita para un rango; los filtros finos y los cálculos se hacen en el navegador. */
-function accPanelDatos_(d, u) {
+function accPanelDatos_(d, u) { return soloLectura_(function () { return panelDatos_(d, u); }); }
+function panelDatos_(d, u) {
+  var t0 = Date.now(), tiempos = {}, marca = function (k) { tiempos[k] = Date.now() - t0; };
   var r0 = rangoFechas_(d), r = r0;
   // El piloto no se mezcla: si el rango cruza el inicio oficial, se muestra desde el inicio. Un rango solo del piloto se ve aparte.
   var piloto = { inicio: INICIO_OFICIAL, recortado: r0.desde < INICIO_OFICIAL && r0.hasta >= INICIO_OFICIAL, es: r0.hasta < INICIO_OFICIAL };
@@ -1178,6 +1180,7 @@ function accPanelDatos_(d, u) {
     .map(function (p) { var o = limpiar_(p); o.fecha_operacional = fechaTxt_(p.fecha_operacional); return o; });
   var pes = tabla_('Pesajes').filter(function (p) { return enRango_(p.fecha_hora, r) && (!suc || p.sucursal_id === suc); })
     .map(function (p) { var o = limpiar_(p); delete o.paquete_hex; return o; });
+  marca('procedimientos_pesajes');
   var taras = tabla_('HistorialTaras').filter(function (h) { return enRango_(h.fecha, r0); }).map(function (h) { var o = limpiar_(h); delete o.paquete_hex; return o; });
   // Secuencia esperada por día y sucursal (cumplimiento)
   var esperado = [];
@@ -1186,22 +1189,29 @@ function accPanelDatos_(d, u) {
     var f = new Date(Date.parse(r.desde + 'T12:00:00Z') + i * 864e5).toISOString().slice(0, 10);
     sucs.forEach(function (s) { secuenciaDia_(s.id, f).forEach(function (x) { esperado.push({ fecha: f, sucursal_id: s.id, tipo: x[0], turno: x[1] }); }); });
   }
-  return {
+  marca('procesos_pesajes_turnos');
+  var recipientes = tabla_('Recipientes').map(limpiar_); marca('recipientes');
+  var contraste = contrasteVigente_(tabla_('Contraste').filter(function (c) { return enRango_(c.fecha, r) && (!suc || c.sucursal_id === suc); })); marca('contraste');
+  var comparaciones = comparacionVigente_(tabla_('ComparacionCRM').filter(function (c) { return enRango_(c.fecha, r) && (!suc || c.sucursal_id === suc); })); marca('comparaciones');
+  var movimientos = tabla_('Movimientos').filter(function (m) { return enRango_(m.fecha_hora, r) && (!suc || m.sucursal_id === suc); }).map(limpiar_); marca('movimientos');
+  var sistema = estadoSistema_(); marca('sistema');
+  tiempos.propiedades = Object.keys(PropertiesService.getScriptProperties().getKeys ? PropertiesService.getScriptProperties().getKeys() : PropertiesService.getScriptProperties().getProperties()).length; marca('contar_propiedades');
+  var res = {
     ve_caja: !!u && (CAJA_USUARIOS.indexOf(u.id) >= 0 || CAJA_LECTURA.indexOf(u.id) >= 0),   // 0.16.0
     caja_lectura: !!u && CAJA_USUARIOS.indexOf(u.id) < 0 && CAJA_LECTURA.indexOf(u.id) >= 0,   // 0.20.5
     borra_proc: !!u && BORRA_PROC_USUARIOS.indexOf(u.id) >= 0,   // 0.18.0
     aprueba_crm: !!u && APRUEBAN_CRM_USUARIOS.indexOf(u.id) >= 0 && crmListo_(),   // 0.15.0
     piloto: piloto, rango: r, hoy: fechaOp_(new Date()), config: config_(), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,
-    recipientes: tabla_('Recipientes').map(limpiar_),
-    contraste: contrasteVigente_(tabla_('Contraste').filter(function (c) { return enRango_(c.fecha, r) && (!suc || c.sucursal_id === suc); })),
-    comparaciones: comparacionVigente_(tabla_('ComparacionCRM').filter(function (c) { return enRango_(c.fecha, r) && (!suc || c.sucursal_id === suc); })),
+    recipientes: recipientes, contraste: contraste, comparaciones: comparaciones,
     crm: { instalado: typeof crmLeer_ === 'function', conectado: !!PropertiesService.getScriptProperties().getProperty('CRM_REFRESH_TOKEN') },
-    movimientos: tabla_('Movimientos').filter(function (m) { return enRango_(m.fecha_hora, r) && (!suc || m.sucursal_id === suc); }).map(limpiar_),
+    movimientos: movimientos,
     trabajadoras: tabla_('Trabajadoras').map(publicoUsuario_),
     sucursales: tabla_('Sucursales').map(limpiar_),
     turnos: tabla_('Turnos').map(limpiar_),
-    sistema: estadoSistema_()   // 0.21.0: respaldo y bloqueos de PIN
+    sistema: sistema   // 0.21.0: respaldo y bloqueos de PIN
   };
+  marca('total'); res.tiempos_ms = tiempos;   // 0.21.1: para revisar si el Panel se pone lento
+  return res;
 }
 
 /**
@@ -1979,16 +1989,26 @@ function hoja_(nombre) {
 }
 
 /** Devuelve las filas como objetos; _fila = número de fila en la hoja. */
+var TABLAS_LECTURA_ = null;   // 0.21.1: en una consulta de solo lectura, cada hoja se lee una vez
 function tabla_(nombre) {
-  var sh = hoja_(nombre), n = sh.getLastRow();
-  if (n < 2) return [];
-  var cols = ESQUEMA[nombre];
-  var vals = sh.getRange(2, 1, n - 1, cols.length).getValues();
-  return vals.map(function (fila, i) {
-    var o = { _fila: i + 2 };
-    cols.forEach(function (c, j) { o[c] = fila[j]; });
-    return o;
-  });
+  if (TABLAS_LECTURA_ && TABLAS_LECTURA_[nombre]) return TABLAS_LECTURA_[nombre].map(function (o) { return Object.assign({}, o); });
+  var sh = hoja_(nombre), n = sh.getLastRow(), filas = [];
+  if (n >= 2) {
+    var cols = ESQUEMA[nombre];
+    var vals = sh.getRange(2, 1, n - 1, cols.length).getValues();
+    filas = vals.map(function (fila, i) {
+      var o = { _fila: i + 2 };
+      cols.forEach(function (c, j) { o[c] = fila[j]; });
+      return o;
+    });
+  }
+  if (TABLAS_LECTURA_) TABLAS_LECTURA_[nombre] = filas.map(function (o) { return Object.assign({}, o); });
+  return filas;
+}
+/** Ejecuta fn leyendo cada hoja una sola vez (solo para consultas que no escriben). */
+function soloLectura_(fn) {
+  var antes = TABLAS_LECTURA_; TABLAS_LECTURA_ = antes || {};
+  try { return fn(); } finally { TABLAS_LECTURA_ = antes; }
 }
 
 /** Solo las últimas n filas (rápido en hojas grandes). */
@@ -2066,9 +2086,11 @@ function esUnidades_(x) {
 function metodo_(m) { return m === 'BLUETOOTH' ? 'BLUETOOTH' : 'MANUAL'; }
 function verdad_(v) { return v === true || String(v).toUpperCase() === 'TRUE'; }
 function lista_(v) { return (Array.isArray(v) ? v : String(v || '').split(',')).map(function (s) { return String(s).trim(); }).filter(String); }
-function fechaOp_(d) { return Utilities.formatDate(d, TZ, 'yyyy-MM-dd'); }
+// 0.21.3: formatDate es lento; en hojas grandes la misma fecha se repite en muchas filas, así que se recuerda el resultado
+var MEMO_FECHA_ = {}, MEMO_ISO_ = {};
+function fechaOp_(d) { var k = d.getTime(); return MEMO_FECHA_[k] || (MEMO_FECHA_[k] = Utilities.formatDate(d, TZ, 'yyyy-MM-dd')); }
 function fechaTxt_(v) { return v instanceof Date ? fechaOp_(v) : String(v); }
-function iso_(d) { return Utilities.formatDate(d, TZ, "yyyy-MM-dd'T'HH:mm:ss"); }
+function iso_(d) { var k = d.getTime(); return MEMO_ISO_[k] || (MEMO_ISO_[k] = Utilities.formatDate(d, TZ, "yyyy-MM-dd'T'HH:mm:ss")); }
 function error_(msg, codigo) { var e = new Error(msg); e.codigo = codigo; return e; }
 
 /** Copia sin _fila, con fechas en texto ISO y booleanos reales. */
