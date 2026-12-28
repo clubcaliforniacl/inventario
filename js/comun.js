@@ -2,7 +2,7 @@
  * Funciones comunes: configuración del equipo, llamadas al servidor, sesión, acceso con PIN y avisos.
  */
 const CC = (() => {
-  const PAG_VER = '0.21.0';  // versión de la página (debe coincidir con ?v= en los .html)
+  const PAG_VER = '0.22.0';  // versión de la página (debe coincidir con ?v= en los .html)
   const CFG_KEY = 'cc_cfg', SES_KEY = 'cc_ses', SES_MIN = 30;
 
   /* ---------- utilidades ---------- */
@@ -93,12 +93,21 @@ const CC = (() => {
     const m = document.createElement('div'); m.className = 'modal';
     m.innerHTML = `<div role="dialog" aria-modal="true"><header><h2></h2><button class="sec sm" data-cerrar>Cerrar</button></header>${html}</div>`;
     m.querySelector('h2').textContent = titulo;
-    const cerrar = () => { m.remove(); document.removeEventListener('keydown', esc_); alCerrar && alCerrar(); };
-    const esc_ = e => { if (e.key === 'Escape') cerrar(); };
+    const antes = document.activeElement;   // 0.22.0: al cerrar, el foco vuelve a donde estaba
+    const cerrar = () => { m.remove(); document.removeEventListener('keydown', esc_); if (antes && antes.isConnected && antes.focus) antes.focus(); alCerrar && alCerrar(); };
+    const esc_ = e => {
+      if (e.key === 'Escape') return cerrar();
+      if (e.key !== 'Tab') return;   // Tab no sale de la ventana
+      const fs = [...m.querySelectorAll('button,input,select,textarea,a[href]')].filter(x => !x.disabled && x.offsetParent !== null);
+      if (!fs.length) return;
+      const pri = fs[0], ult = fs[fs.length - 1];
+      if (e.shiftKey && document.activeElement === pri) { e.preventDefault(); ult.focus(); }
+      else if (!e.shiftKey && document.activeElement === ult) { e.preventDefault(); pri.focus(); }
+    };
     m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-cerrar]')) cerrar(); });
     document.addEventListener('keydown', esc_);
     document.body.appendChild(m);
-    const f = m.querySelector('input,select,textarea'); f && f.focus();
+    const f = m.querySelector('input,select,textarea') || m.querySelector('[data-cerrar]'); f && f.focus();
     return { el: m, cerrar };
   }
   function confirmar(titulo, texto, { si = 'Sí', no = 'Cancelar', peligro = false } = {}) {
@@ -152,6 +161,7 @@ const CC = (() => {
     const lista = catalogo.trabajadoras.filter(t => (!soloAdmin || t.rol === 'ADMIN') && (!suc || t.rol === 'ADMIN' || t.sucursales.includes(suc)));
     return new Promise(ok => {
       cont.innerHTML = `<div class="login">
+        <div class="marca-login"><img src="img/logo-marca.png" alt="Club California · Comunidad medicinal" width="180" height="180"></div>
         <div class="card"><h1>¿Quién eres?</h1>${cfg().url === 'demo' ? '<p class="mut">Modo demostración: PIN de administración 0000 · trabajadoras 1234</p>' : ''}
         <div class="nombres" style="margin-top:14px">${lista.map(t => `<button data-id="${esc(t.id)}">${esc(t.nombre)}</button>`).join('')}</div></div>
         <div class="card hidden" id="pinCard"><h2 id="pinNom"></h2><p class="mut">Ingresa tu PIN de 4 dígitos</p>
@@ -166,11 +176,15 @@ const CC = (() => {
         $('#pinNom', cont).textContent = elegido.nombre; $('#pinMsg', cont).textContent = '';
         $('#pinCard', cont).classList.remove('hidden'); $('#pinCard', cont).scrollIntoView({ block: 'center' });
       };
+      let entrando = false;
       const tecla = async n => {
+        if (entrando) return;   // 0.22.0: mientras se revisa el PIN no se aceptan más toques
         if (n === 'volver') { $('#pinCard', cont).classList.add('hidden'); return; }
         if (n === 'x') pin = pin.slice(0, -1); else if (pin.length < 4) pin += n;
         dots();
         if (pin.length === 4) {
+          entrando = true; const msg = $('#pinMsg', cont); msg.style.color = 'var(--mut)'; msg.textContent = 'Entrando…';
+          cont.querySelectorAll('.teclado button, .nombres button').forEach(b => { b.disabled = true; });
           try {
             const r = await llamar('login', {}, true, { usuario: elegido.id, pin });
             // 0.21.0: el PIN no se guarda; solo la llave temporal (si el servidor es anterior, se guarda como antes)
@@ -178,7 +192,8 @@ const CC = (() => {
             sessionStorage.setItem(SES_KEY, JSON.stringify(ses));
             document.removeEventListener('keydown', teclas);
             ok(ses);
-          } catch (e) { cerrarSesion(); pin = ''; dots(); $('#pinMsg', cont).textContent = e.message; }
+          } catch (e) { cerrarSesion(); pin = ''; dots(); const msg = $('#pinMsg', cont); msg.style.color = 'var(--bad)'; msg.textContent = e.message; }
+          finally { entrando = false; cont.querySelectorAll('.teclado button, .nombres button').forEach(b => { b.disabled = false; }); }
         }
       };
       cont.querySelector('.teclado').onclick = e => { const b = e.target.closest('button'); if (b) tecla(b.dataset.n); };
@@ -215,5 +230,18 @@ const CC = (() => {
   const pesos = n => (n < 0 ? '−$' : '$') + Math.abs(Math.round(Number(n))).toLocaleString('es-CL', { useGrouping: 'always' });
   const montoDe = el => { const d = el.value.replace(/\D/g, ''); return d ? Number(d) : null; };
   const campoMonto = el => { el.oninput = () => { const n = montoDe(el); el.value = n === null ? '' : pesos(n); }; el.oninput(); };
+  // 0.22.0: aplicación instalable y que abre sin internet (sw.js). Si el navegador no lo permite, la página sigue igual.
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(e => console.warn('Sin modo aplicación:', e.message)); });
+  }
+  // Botón «Instalar» en la barra cuando el navegador ofrece instalar (Chrome en Android y computador)
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    const top = document.querySelector('.top'); if (!top || document.getElementById('btnInstalar')) return;
+    const b = document.createElement('button'); b.id = 'btnInstalar'; b.className = 'sec sm'; b.textContent = 'Instalar app';
+    b.onclick = async () => { b.remove(); e.prompt(); try { await e.userChoice; } catch (_) { /* nada */ } };
+    top.insertBefore(b, top.querySelector('.brand') ? top.querySelector('.brand').nextSibling : null);
+  });
+  window.addEventListener('appinstalled', () => { const b = document.getElementById('btnInstalar'); if (b) b.remove(); });
   return { pesos, montoDe, campoMonto, PAG_VER, $, esc, g, esU, cant, fecha, diasDesde, cfg, guardarCfg, llamar, sesion, cerrarSesion, tocarSesion, sucursalEquipo, aviso, ventana, confirmar, requerirSesion, cambiarPin, catalogo: null };
 })();

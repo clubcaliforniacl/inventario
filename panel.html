@@ -2,49 +2,74 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'self'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Panel administrativo – Club California</title>
-<link rel="icon" type="image/png" href="img/logo.png?v=0.21.0">
-<link rel="stylesheet" href="css/app.css?v=0.21.0">
+<link rel="icon" type="image/png" href="img/logo.png?v=0.22.0">
+<link rel="manifest" href="manifest-panel.webmanifest">
+<link rel="apple-touch-icon" href="img/icono-apple-180.png">
+<meta name="theme-color" content="#0f2236">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Panel Club">
+<link rel="stylesheet" href="css/app.css?v=0.22.0">
 <style>
 main{max-width:1320px;grid-template-columns:minmax(0,1fr)}   /* 0.19.0: en celular nada se sale de la pantalla */
 .stack td>div{min-width:0}
-.alerta{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left;background:#fff;color:var(--ink);border:1px solid var(--line);border-left:5px solid var(--warn);border-radius:10px;padding:10px 12px;min-height:44px;font-weight:400;width:100%}
-.alerta.bad{border-left-color:var(--bad)}.alerta.rev{opacity:.55;border-left-color:var(--line)}.alerta:hover{background:#f7f8fa}
+.alerta{display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left;background:var(--card);color:var(--ink);border:1px solid var(--line);border-left:5px solid var(--warn);border-radius:10px;padding:10px 12px;min-height:44px;font-weight:400;width:100%}
+.alerta.bad{border-left-color:var(--bad)}.alerta.rev{opacity:.55;border-left-color:var(--line)}.alerta:hover{background:#f8f4ee}
 .filtros{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
 .filtros label{min-width:130px}
 .tabs{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
-.tabs button{flex:none;background:#fff;color:var(--ink);border:1px solid var(--line);min-height:44px}
-.tabs button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.tabs button{flex:none;background:var(--card);color:var(--ink);border:1px solid var(--line);min-height:44px}
+.tabs button.on{background:var(--navy);color:#fff;border-color:var(--navy);box-shadow:inset 0 -3px 0 var(--sage)}
 .tabs.mas{align-items:center;gap:4px}.tabs.mas span{flex:none;font-size:13px;margin-right:4px}.tabs.mas button{min-height:34px;font-size:13px;padding:4px 10px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:12px}
-.kpi{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:grid;gap:2px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px;display:grid;gap:2px}
 .kpi span{font-size:13px;color:var(--mut);font-weight:600}
 .kpi b{font-size:32px;line-height:1.1;font-variant-numeric:tabular-nums}
 .kpi small{font-size:13px;color:var(--mut)}
-.st{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;padding:4px 8px;border-radius:8px;background:#eef0f3;white-space:nowrap;margin:2px 0}
-.st.ok{background:var(--ok-soft);color:var(--ok)}.st.warn{background:var(--warn-soft);color:#7a4a00}.st.bad{background:var(--bad-soft);color:var(--bad)}.st.info{background:#e7eefc;color:#234a9a}
+.st{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;padding:4px 8px;border-radius:8px;background:#ece4d9;white-space:nowrap;margin:2px 0}
+.st.ok{background:var(--ok-soft);color:var(--ok)}.st.warn{background:var(--warn-soft);color:var(--warn)}.st.bad{background:var(--bad-soft);color:var(--bad)}.st.info{background:#e8edf4;color:var(--navy2)}
 .st i{font-style:normal;font-weight:800}
 td.pasos{display:flex;flex-wrap:wrap;gap:6px}
 .sub{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:10px}
 .chk{display:flex;align-items:center;gap:6px;font-weight:500;color:var(--ink);font-size:14px}
 .chk input{width:20px;height:20px;min-height:auto}
 .neg{color:var(--bad)}.pos{color:var(--ok)}
+/* 0.22.0: portada Hoy */
+.tjs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px}
+.tj{display:grid;gap:2px;align-content:start;justify-content:stretch;justify-items:start;text-align:left;background:var(--card);color:var(--ink);border:1px solid var(--line);border-top:5px solid var(--sand);border-radius:14px;padding:12px 14px;min-height:112px;font-weight:400}
+.tj .tj-t{font-size:13px;font-weight:700;color:var(--mut);letter-spacing:.02em}
+.tj b{font-family:var(--serif);font-size:30px;line-height:1.1;font-variant-numeric:tabular-nums}
+.tj small{font-size:13px;color:var(--mut)}
+.tj.ok{border-top-color:var(--sage);background:var(--ok-soft)}.tj.ok b{color:var(--ok)}
+.tj.warn{border-top-color:#d9ab5c;background:var(--warn-soft)}.tj.warn b{color:var(--warn)}
+.tj.bad{border-top-color:var(--bad);background:var(--bad-soft)}.tj.bad b{color:var(--bad)}
+.tj.info{border-top-color:var(--navy2);background:#e8edf4}.tj.info b{color:var(--navy2)}
+.tjs-sm .tj{min-height:84px}.tjs-sm .tj b{font-size:20px}
+.hoy-h{margin-top:22px!important}
+.hoy-det{border-top:1px solid var(--line);margin-top:16px;padding-top:6px}
+.hoy-det summary{cursor:pointer;font-weight:700;font-size:16px;padding:8px 0;min-height:44px;display:flex;align-items:center;gap:6px}
+.hoy-det[open] summary{margin-bottom:8px}
+.hoy-det summary::before{content:"▸";color:var(--sage-d);width:1em}.hoy-det[open] summary::before{content:"▾"}.hoy-det summary::-webkit-details-marker{display:none}
+@media(max-width:640px){.tjs{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.tj{min-height:96px;padding:10px}.tj b,.tjs-sm .tj b{font-size:22px}.tj small{font-size:12px}}
+
 </style>
 </head>
 <body>
 <div class="top">
-  <img class="logo" src="img/logo.png?v=0.21.0" alt="" width="44" height="44"><div class="brand">Club California<small>Panel administrativo</small></div>
+  <img class="logo" src="img/logo.png?v=0.22.0" alt="" width="44" height="44"><div class="brand">Club California<small>Panel administrativo</small></div>
   <a class="btn sec sm" href="index.html" style="min-height:38px">Pesaje</a>
   <a class="btn sec sm" href="recipientes.html" style="min-height:38px">Recipientes</a>
   <span class="user" id="usuario"></span>
   <button class="ghost sm hidden" id="btnSalir">Salir</button>
 </div>
 <div id="app"><main><p class="mut">Cargando…</p></main></div>
-<script src="js/balanza.js?v=0.21.0"></script>
-<script src="js/comun.js?v=0.21.0"></script>
-<script src="js/panel.js?v=0.21.0"></script>
+<script src="js/balanza.js?v=0.22.0"></script>
+<script src="js/comun.js?v=0.22.0"></script>
+<script src="js/panel.js?v=0.22.0"></script>
 </body>
 </html>

@@ -112,7 +112,8 @@
       getUuid: () => crypto.randomUUID(), formatDate,
       computeDigest: (alg, s) => sha256(s), DigestAlgorithm: { SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' }
     },
-    Logger: { log: m => console.log('[Apps Script]', m) }
+    Logger: { log: m => console.log('[Apps Script]', m) },
+    MailApp: { enviados: [], sendEmail(o) { this.enviados.push(o); }, getRemainingDailyQuota: () => 100 }   // 0.22.0: avisos (en la demo solo se anotan)
   };
   Object.assign(root, g);
   const api = {

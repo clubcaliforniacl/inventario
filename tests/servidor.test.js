@@ -189,3 +189,66 @@ test('0.21.1: el Panel carga sin tomar el candado (no detiene a las tablets)', (
   } finally { LockService.tomado = false; }
   assert.equal(TABLAS_LECTURA_, null, 'la lectura en memoria se limpia al terminar');
 });
+
+test('0.22.0: avisos por correo: solo Felipe elige a quién; se validan los correos', () => {
+  iniciar();
+  const f = entrar(IDS.felipe), d = entrar(IDS.daniel);
+  assert.equal(pedir('avisos_guardar', { para: 'a@b.cl' }, d).codigo, 'PERMISO');
+  assert.equal(pedir('avisos_ver', {}, d).codigo, 'PERMISO');
+  assert.equal(pedir('avisos_guardar', { para: 'no-es-correo' }, f).ok, false);
+  const r = pedir('avisos_guardar', { para: 'Uno@Club.cl, dos@club.cl' }, f);
+  assert.ok(r.ok, r.error); assert.deepEqual(r.para, ['uno@club.cl', 'dos@club.cl']);
+  MailApp.enviados.length = 0;
+  assert.ok(pedir('avisos_probar', {}, f).ok);
+  assert.equal(MailApp.enviados.length, 1); assert.equal(MailApp.enviados[0].to, 'uno@club.cl,dos@club.cl');
+  const au = tabla_('Auditoria').filter(a => a.accion === 'AVISO_CORREO');
+  assert.ok(au.length && au.every(a => !/\$/.test(a.detalle)), 'Auditoría no guarda montos');
+});
+
+test('0.22.0: a las 9:30 avisa una sola vez si la apertura no se hizo', () => {
+  iniciar();
+  MailApp.enviados.length = 0;
+  avisosAutomaticos_(new Date());   // sin destinatarios no hace nada
+  assert.equal(MailApp.enviados.length, 0);
+  PropertiesService.getScriptProperties().setProperty('AVISOS_PARA', JSON.stringify(['felipe@club.cl']));
+  const hoy = fechaOp_(new Date()), a930 = new Date(hoy + 'T09:40:00-03:00'), antes = new Date(hoy + 'T09:10:00-03:00');
+  avisosAutomaticos_(antes);
+  assert.equal(MailApp.enviados.length, 0, 'antes de las 9:30 no avisa');
+  avisosAutomaticos_(a930);
+  const hayTurno = secuenciaDia_('VIT', hoy).length > 0;
+  assert.equal(MailApp.enviados.length, hayTurno ? 1 : 0);
+  if (hayTurno) assert.match(MailApp.enviados[0].subject, /Apertura .*no se ha hecho/);
+  avisosAutomaticos_(new Date(a930.getTime() + 5 * 6e4));
+  assert.equal(MailApp.enviados.length, hayTurno ? 1 : 0, 'no repite el mismo día');
+});
+
+test('0.22.0: stock: avisa lo nuevo una vez, y otra vez si pasa de poco a agotado', () => {
+  iniciar();
+  const a = novedadesStock_('VIT', { 'Cepa A': { estado: 'BAJO', stock: 3, unidad: 'g', producto: 'Cepa A' }, 'Cepa B': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa B' } });
+  assert.equal(a.length, 2);
+  assert.equal(novedadesStock_('VIT', { 'Cepa A': { estado: 'BAJO', stock: 2, unidad: 'g', producto: 'Cepa A' }, 'Cepa B': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa B' } }).length, 0);
+  const c = novedadesStock_('VIT', { 'Cepa A': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa A' } });
+  assert.deepEqual(c.map(x => x.nombre), ['Cepa A']);
+  assert.equal(novedadesStock_('VIT', { 'Cepa B': { estado: 'BAJO', stock: 1, unidad: 'g', producto: 'Cepa B' } }).length, 1, 'repuesta y vuelve a bajar: aviso nuevo');
+});
+
+test('0.22.0: a las 9:30 avisa si el efectivo de la apertura no cuadra con el cierre anterior', () => {
+  iniciar();
+  const crmAntes = crmListo_;
+  crmListo_ = () => true; global.crmEfectivo_ = () => [];   // sin ventas en efectivo entre el cierre y la apertura
+  try {
+    const hoy = fechaOp_(new Date()), ayer = fechaOp_(new Date(Date.now() - 864e5));
+    const t = (f, h) => new Date(f + 'T' + h + ':00-03:00');
+    agregar_('Procedimientos', { id: 'P1', sucursal_id: 'VIT', fecha_operacional: ayer, tipo: 'CIERRE', turno: 'PM', estado: 'COMPLETO', trabajadora_id: IDS.trab, inicio: t(ayer, '21:00'), fin: t(ayer, '21:30') });
+    agregar_('Procedimientos', { id: 'P2', sucursal_id: 'VIT', fecha_operacional: hoy, tipo: 'APERTURA', turno: secuenciaDia_('VIT', hoy)[0] ? secuenciaDia_('VIT', hoy)[0][1] : 'AM', estado: 'COMPLETO', trabajadora_id: IDS.trab, inicio: t(hoy, '08:40'), fin: t(hoy, '09:00') });
+    agregar_('Caja', { id: 'C1', fecha_hora: t(ayer, '21:20'), sucursal_id: 'VIT', procedimiento_id: 'P1', tipo: 'CONTEO', monto: 100000, billetes: 90000, monedas: 10000, trabajadora_id: IDS.trab, registrado: t(ayer, '21:20') });
+    agregar_('Caja', { id: 'C2', fecha_hora: t(hoy, '08:50'), sucursal_id: 'VIT', procedimiento_id: 'P2', tipo: 'CONTEO', monto: 97000, billetes: 90000, monedas: 7000, trabajadora_id: IDS.trab, registrado: t(hoy, '08:50') });
+    if (!secuenciaDia_('VIT', hoy).length) return;   // hoy sin turno: nada que revisar
+    const a = soloLectura_(() => revisarCajaApertura_('VIT', hoy, t(hoy, '09:31')));
+    assert.ok(a, 'debe avisar');
+    assert.match(a.asunto, /faltan \$3\.000/);
+    assert.match(a.texto, /Debería haber: \$100\.000/);
+    agregar_('Caja', { id: 'C3', fecha_hora: t(hoy, '08:55'), sucursal_id: 'VIT', procedimiento_id: 'P2', tipo: 'CONTEO', monto: 100000, billetes: 90000, monedas: 10000, trabajadora_id: IDS.trab, anula_id: 'C2', motivo: 'recontado', registrado: t(hoy, '08:55') });
+    assert.equal(soloLectura_(() => revisarCajaApertura_('VIT', hoy, t(hoy, '09:31'))), null, 'si cuadra, no avisa');
+  } finally { crmListo_ = crmAntes; delete global.crmEfectivo_; }
+});

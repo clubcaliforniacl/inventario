@@ -21,6 +21,16 @@ Guía para mantener el sistema funcionando. No contiene claves: los tokens, la d
    - publica en **la misma dirección** de siempre, con `clasp deploy -i <id>`. Nunca se usa «Nueva implementación», porque desconecta las tablets.
 3. Página: subir `PAG_VER` en `js/comun.js` y `?v=` en los tres `.html`, y luego `git push`.
 
+**Antes de publicar:** `git pull`. Si otra conversación o persona publicó algo, `publicar.sh` se niega a seguir hasta tenerlo.
+
+**Revisión de la página antes de `git push`** (las pruebas automáticas no miran la pantalla):
+
+1. Abrir la página en modo demostración, en computador y a 393 px de ancho (como el teléfono de la tienda).
+2. Entrar con un PIN correcto y con uno incorrecto. Mientras se revisa el PIN debe decir «Entrando…».
+3. Pesaje: comenzar una apertura, registrar un envase, cortar internet, registrar otro y reconectar: la cola se envía sola.
+4. Panel: la portada Hoy carga, las tarjetas abren su detalle, «Ver todas» y «Mostrar menos» funcionan.
+5. Recipientes: la lista se ve y los botones responden.
+
 La página y el servidor pueden tener versiones distintas. Cada uno acepta los pedidos del otro en su versión anterior.
 
 ## Respaldos
@@ -49,3 +59,19 @@ La página y el servidor pueden tener versiones distintas. Cada uno acepta los p
 | «Su sesión venció» con registros por enviar | Que la persona dueña de esos registros entre con su PIN. Se envían solos. |
 | «Demasiados intentos» | Esperar, o desbloquearla desde Panel → Hoy → Alertas → Sistema. |
 | Registros «rechazados» | Quedan guardados en la tablet. Revíselos en el Panel antes de borrarlos. |
+
+## Aplicación instalable (0.22.0)
+
+- La página se puede instalar como aplicación: en Chrome (Android o computador), botón **Instalar app** de la barra o menú ⋮ › *Instalar aplicación*; en iPhone/iPad, Safari › Compartir › *Agregar a inicio*.
+- Hay dos: **Inventario** (pesaje, para las tablets) y **Panel Club** (administración).
+- `sw.js` guarda la página para abrirla sin internet. Siempre pide primero la versión de internet, así cada publicación llega sola. No toca los pedidos al servidor ni los envíos: de eso se encarga la cola de la página.
+- Al publicar una página nueva, subir también `CACHE` en `sw.js`.
+
+## Avisos por correo (0.22.0)
+
+- Los envía el reloj de 5 minutos (`fotoStockCRM`, que llama a `avisosAutomaticos_`), desde la cuenta dueña de la planilla.
+- **Efectivo:** desde las 9:30, una vez al día por sucursal con turno: si la apertura no se hizo, si no se contó el efectivo o si el conteo no cuadra con el cierre anterior (cualquier diferencia).
+- **Stock:** cada 15 minutos mira el stock del CRM de los productos del inventario: avisa los agotados y los que tienen menos de 5 g. Una vez por producto; si se repone y vuelve a bajar, avisa de nuevo.
+- **A quién:** lo elige solo el dueño del efectivo en *Panel › Hoy › Avisos por correo* (hasta 5 correos), con botón de prueba.
+- **Permiso de Google:** la primera vez hay que abrir el editor de Apps Script, elegir la función `autorizarAvisos` y tocar *Ejecutar*. Google pide el permiso para enviar correos. Sin eso no sale ningún correo.
+- Auditoría anota cada aviso enviado, sin montos.

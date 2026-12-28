@@ -78,7 +78,7 @@ async function iniciar() {
 $('#btnSalir').onclick = () => { CC.cerrarSesion(); location.reload(); };
 
 async function cargar() {
-  $('#vista').innerHTML = '<p class="mut">Cargando datos…</p>';
+  $('#vista').innerHTML = '<p class="mut" role="status">Cargando datos… (puede tardar unos segundos)</p>';
   try {
     st.D = await llamar('panel_datos', { desde: st.f.desde, hasta: st.f.hasta, sucursal_id: st.f.suc });
     const pi = st.D.piloto || {}, dia = f => f.split('-').reverse().join('-');
@@ -134,7 +134,7 @@ function verPiloto(si) {
   if (si) { st.f.desde = sumaDias(ini, -30); st.f.hasta = sumaDias(ini, -1); } else { st.f.hasta = hoyLocal(); st.f.desde = sumaDias(st.f.hasta, -6); }
   $('#fDes').value = st.f.desde; $('#fHas').value = st.f.hasta; st.caja = null; st.res = null; cargar();
 }
-function irA(t) { st.tab = t; app.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.t === t)); pintar(); }
+function irA(t) { if (t !== st.tab) st.opc.alTodas = false; st.tab = t; app.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.t === t)); pintar(); }
 function pintarFiltros() {
   const D = st.D, opt = (v, t, sel) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(t)}</option>`;
   $('#fSuc').innerHTML = opt('', 'Todas', st.f.suc) + D.sucursales.filter(s => s.activa !== false && String(s.activa).toUpperCase() !== 'FALSE').map(s => opt(s.id, s.nombre, st.f.suc)).join('');
@@ -1171,38 +1171,63 @@ function abrirAlerta(a, alCambiar) {
   if (q('#alDes')) q('#alDes').onclick = async () => { try { await llamar('pin_desbloquear', { id: a.desbloquear }); w.cerrar(); aviso('Desbloqueada ✔', 'ok'); marcarRev(a.id, true); alCambiar(); } catch (e) { aviso(e.message, 'bad', 7000); } };
   q('#alRev').onclick = () => { marcarRev(a.id, !rev); w.cerrar(); alCambiar(); };
 }
-function htmlAlertas(L) {
+function htmlAlertas(L, max) {
   const R = revisadas(), grupos = [...new Set(L.map(a => a.grupo))], sel = st.opc.alGrupo || '', verRev = !!st.opc.alRev;
-  const vis = L.filter(a => (!sel || a.grupo === sel) && (verRev || !R.has(a.id)));
+  const todas = L.filter(a => (!sel || a.grupo === sel) && (verRev || !R.has(a.id))), vis = max && !st.opc.alTodas ? todas.slice(0, max) : todas;
   const nPend = g0 => L.filter(a => (!g0 || a.grupo === g0) && !R.has(a.id)).length;
   return `<div class="row" style="gap:6px;margin-bottom:8px">${[''].concat(grupos).map(k => `<button class="sm ${k === sel ? '' : 'sec'}" data-alg="${esc(k)}">${esc(k || 'Todas')} <span class="mut">${nPend(k)}</span></button>`).join('')}
       ${chk('alRevC', 'Mostrar revisadas', verRev)}</div>
-    ${vis.length ? `<div style="display:grid;gap:6px">${vis.map((a, i) => `<button class="alerta ${a.cls} ${R.has(a.id) ? 'rev' : ''}" data-al="${i}"><span><b>${esc(a.titulo)}</b><br><span class="mut">${esc(a.det)}${a.quien.length ? ' · ' + esc(a.quien.map(nomT).join(', ')) : ''}</span></span><span class="mut">${R.has(a.id) ? '✔ revisada' : 'Ver ›'}</span></button>`).join('')}</div>`
-      : `<p class="aviso ok" style="margin:0">${L.length ? 'Todas las alertas están revisadas ✔' : 'Sin alertas ✔'}</p>`}`;
+    ${vis.length ? `<div style="display:grid;gap:6px">${vis.map((a, i) => `<button class="alerta ${a.cls} ${R.has(a.id) ? 'rev' : ''}" data-al="${i}"><span><b>${esc(a.titulo)}</b><br><span class="mut">${esc(a.det)}${a.quien.length ? ' · ' + esc(a.quien.map(nomT).join(', ')) : ''}</span></span><span class="mut">${R.has(a.id) ? '✔ revisada' : 'Ver ›'}</span></button>`).join('')}</div>${vis.length < todas.length ? `<button class="sec sm" id="alTodas" style="margin-top:8px">Ver todas (${todas.length})</button>` : ''}`
+      : `<p class="aviso ok" style="margin:0">${!L.length ? 'Sin alertas ✔' : sel ? `Nada pendiente en ${esc(sel)} ✔` : 'Todas las alertas están revisadas ✔'}</p>`}${max && st.opc.alTodas && todas.length > max ? '<button class="sec sm" id="alMenos" style="margin-top:8px">Mostrar menos</button>' : ''}`;
 }
 function conectarAlertas(v, L) {
   const R = revisadas(), sel = st.opc.alGrupo || '', vis = L.filter(a => (!sel || a.grupo === sel) && (st.opc.alRev || !R.has(a.id)));
-  v.querySelectorAll('[data-alg]').forEach(b => { b.onclick = () => { st.opc.alGrupo = b.dataset.alg; pintar(); }; });
+  v.querySelectorAll('[data-alg]').forEach(b => { b.onclick = () => { st.opc.alGrupo = b.dataset.alg; st.opc.alTodas = false; pintar(); }; });
+  if ($('#alMenos')) $('#alMenos').onclick = () => { st.opc.alTodas = false; pintar(); };
   if ($('#alRevC')) $('#alRevC').onchange = e => { st.opc.alRev = e.target.checked; pintar(); };
+  if ($('#alTodas')) $('#alTodas').onclick = () => { st.opc.alTodas = true; pintar(); };
   v.querySelectorAll('[data-al]').forEach(b => { b.onclick = () => abrirAlerta(vis[+b.dataset.al], pintar); });
 }
 
-/* ---------- Hoy ---------- */
+/* ---------- Hoy (0.22.0: portada con 4 tarjetas y «Para revisar ahora») ---------- */
+/** titulo, valor e icono son texto (se escapan aquí); sub ya viene escapado por quien llama. */
+function tarjeta(id, cls, icono, titulo, valor, sub) {
+  return `<button class="tj ${esc(cls)}" data-tj="${esc(id)}" aria-label="${esc(titulo)}: ${esc(valor)}. Ver el detalle"><span class="tj-t"><span aria-hidden="true">${esc(icono)}</span> ${esc(titulo)}</span><b>${esc(valor)}</b><small>${sub}</small></button>`;
+}
 function vHoy(v, x) {
   const D = st.D, suc = sucPanel(), hoy = D.hoy;
   if (!suc) { v.innerHTML = barraSub(v, 'Hoy', '', false) + '<p class="aviso warn">Elija una sucursal arriba.</p>'; return; }
-  const R = cajaDe(suc), B = bajoStock(suc), TG = turnosGestion(suc), L = listaAlertas(suc, x, TG, B);
+  const R = cajaDe(suc), B = bajoStock(suc), TG = turnosGestion(suc), L = listaAlertas(suc, x, TG, B), Rv = revisadas();
   const pasos = x.esperado.filter(e => e.fecha === hoy && e.sucursal_id === suc);
   const chipsHoy = pasos.map(e => { const [c, i, t] = EST[e.estado] || ['', '', e.estado], p = e.p;
     return `<span class="st ${c}"><i>${i}</i><b>${esc(proc(e.tipo, e.turno))}</b>${p ? ' · ' + esc(gente(p).map(nomT).join(', ')) + ' · ' + hora(p.fin || p.inicio) + ` · ${p.pesados}/${p.total_recipientes}` + (Number(p.alertas) ? ` · ${p.alertas} alertas` : '') : ' · ' + t}</span>`; }).join(' ');
   const compHoy = (D.comparaciones || []).filter(c => c.sucursal_id === suc && c.fecha === hoy && (c.stock_estado === 'OK' || c.stock_estado === 'REVISAR'));
   const compMal = compHoy.filter(c => c.stock_estado === 'REVISAR');
   const ult = TG.slice(0, 4);
+  // Tarjeta 1: turno de hoy
+  const nEst = k => pasos.filter(e => e.estado === k).length;
+  const enCurso = pasos.find(e => e.estado === 'EN_CURSO'), hechos = nEst('COMPLETO') + nEst('INCOMPLETO');
+  const t1 = !pasos.length ? ['', 'Sin turnos', 'hoy no hay procedimientos programados']
+    : nEst('NO_REALIZADO') ? ['bad', 'Falta', `${nEst('NO_REALIZADO')} sin realizar · ${hechos} de ${pasos.length} hechos`]
+    : enCurso ? ['info', 'En curso', `${esc(proc(enCurso.tipo, enCurso.turno))}${enCurso.p ? ' · ' + esc(gente(enCurso.p).map(nomT).join(', ')) : ''}`]
+    : hechos === pasos.length ? [nEst('INCOMPLETO') ? 'warn' : 'ok', 'Al día', `${hechos} de ${pasos.length} hechos${nEst('INCOMPLETO') ? ' · ' + nEst('INCOMPLETO') + ' incompleto' : ''}`]
+    : ['', 'Pendiente', `${hechos} de ${pasos.length} hechos · falta ${esc(pasos.filter(e => !['COMPLETO', 'INCOMPLETO'].includes(e.estado)).map(e => proc(e.tipo, e.turno)).join(', '))}`];
+  // Tarjeta 2: alertas pendientes
+  const pend = L.filter(a => !Rv.has(a.id)), grupos = [...new Set(pend.map(a => a.grupo))];
+  const t2 = [pend.some(a => a.cls === 'bad') ? 'bad' : pend.length ? 'warn' : 'ok', pend.length ? String(pend.length) : 'Ninguna', pend.length ? esc(grupos.map(gq => pend.filter(a => a.grupo === gq).length + ' ' + gq.toLowerCase()).join(' · ')) : 'todo revisado'];
+  // Tarjeta 3: bajo stock
+  const fsB = B && B.r && B.r.disponible ? B.r.filas.filter(f => f.bajo_crm || f.bajo_inv) : null;
+  const t3 = B && B.error ? ['warn', '—', esc(B.error)] : B && B.r && !B.r.disponible ? ['warn', '—', 'sin conexión con el CRM'] : !fsB ? ['', '…', 'leyendo el CRM'] :
+    [fsB.some(f => f.bajo_crm && f.bajo_inv) ? 'bad' : fsB.length ? 'warn' : 'ok', fsB.length ? fsB.length + (fsB.length === 1 ? ' producto' : ' productos') : 'Todo bien', fsB.length ? 'bajo su mínimo del CRM' : 'nada bajo el mínimo'];
+  // Tarjeta 4: efectivo (solo quien puede verlo)
+  const A = R && R.ahora;
+  const t4 = D.ve_caja ? ['', A ? (A.deberia === null ? CC.pesos(A.habia) : CC.pesos(A.deberia)) : R ? '—' : '…', A ? (A.deberia === null ? 'último conteo' : 'debería haber ahora') + (D.caja_lectura ? ' · al corte de las 22:30' : ' · solo usted') : R ? 'sin conteos' : 'leyendo…'] : null;
+  // Detalle del bajo stock
   let bajo = '<p class="mut">Leyendo el stock y los mínimos del CRM…</p>';
   if (B && B.error) bajo = `<p class="aviso bad">${esc(B.error)}</p>`;
   else if (B && B.r && !B.r.disponible) bajo = '<p class="aviso warn">Sin conexión con el CRM.</p>';
   else if (B && B.r) {
-    const fs = B.r.filas.filter(f => f.bajo_crm || f.bajo_inv).sort((a, b) => a.stock_crm / a.minimo - b.stock_crm / b.minimo), u = f => f.unidad === 'u';
+    const fs = fsB.slice().sort((a, b) => a.stock_crm / a.minimo - b.stock_crm / b.minimo), u = f => f.unidad === 'u';
     bajo = (fs.length ? tabla([{ h: 'Producto', v: f => `<b>${esc(f.producto)}</b>` }, { h: 'Mínimo (CRM)', num: 1, v: f => cant(f.minimo, u(f)) },
       { h: 'Stock CRM', num: 1, v: f => f.bajo_crm ? `<b class="neg">${cant(f.stock_crm, u(f))}</b>` : cant(f.stock_crm, u(f)) },
       { h: 'Inventario', num: 1, v: f => f.inventario === null ? '<span class="mut">sin registro</span>' : (f.bajo_inv ? `<b class="neg">${cant(f.inventario, u(f))}</b>` : cant(f.inventario, u(f))) + (f.pesado ? `<br><span class="mut">${fecha(f.pesado)}</span>` : '') },
@@ -1211,22 +1236,50 @@ function vHoy(v, x) {
       + (B.r.fuera.length ? `<p class="mut">Con mínimo en el CRM y sin recipiente en el inventario: ${B.r.fuera.map(f => `${esc(f.nombre_crm)} (${g(f.stock_crm)} de ${g(f.minimo)} g)`).join(', ')}.</p>` : '')
       + `<p class="mut" style="font-size:13px">Mínimo = el de cada producto en el CRM. Inventario = último pesaje o conteo, más las entradas y salidas aprobadas después. Leído ${fecha(B.r.leido)}.</p>`;
   }
-  const A = R && R.ahora;
+  const Sx = D.sistema;
   v.innerHTML = barraSub(v, 'Hoy · ' + esc(nomS(suc)), '<button class="sec sm" id="hoyAct">Actualizar</button>', false) + `
-    <h3 class="inv-h">Aperturas y cierres de hoy</h3>
-    <div class="row" style="gap:6px">${chipsHoy || '<span class="mut">Hoy no hay procedimientos programados.</span>'}</div>
-    ${compHoy.length ? `<p class="${compMal.length ? 'aviso warn' : 'aviso ok'}" style="margin:10px 0 0">${compMal.length ? `<b>${compMal.length} de ${compHoy.length}</b> productos registrados hoy no coinciden con el stock online del CRM a esa hora.` : `Lo registrado hoy coincide con el stock online del CRM (${compHoy.length} productos) ✔`} <a href="#" data-ir="inv">Ver inventario del día</a></p>` : ''}
-    <h3 class="inv-h" style="margin-top:20px">Alertas <span class="mut">(toque una para ver el detalle)</span></h3>${htmlAlertas(L)}${st.D.sistema ? `<p class="mut" style="margin-top:10px">Respaldo de la planilla: ${st.D.sistema.respaldo ? 'último ' + fecha(st.D.sistema.respaldo.fecha) + ' (copia «' + esc(st.D.sistema.respaldo.copia) + '»)' : 'el primero se hará esta noche a las 03:00'}.</p>` : ''}
-    <h3 class="inv-h" style="margin-top:20px">Últimos turnos <span class="mut">(resultado de gestión)</span></h3>
-    ${ult.length ? tabla([{ h: 'Turno', v: t => `<b style="white-space:nowrap">${esc(diaTxt(t.fecha))}</b> ${esc(PER_TXT[t.per])}` },
-      { h: 'Quiénes', v: t => esc(t.personas.map(nomT).join(', ')) }, { h: 'Resultado', v: t => `<div>${notasTurno(t)}${listaMotivos(t)}</div>` },
-      { h: 'Merma', num: 1, v: t => t.sinComparar ? '<span class="mut">sin comparar</span>' : textoMerma(t) }], ult)
+    <div class="tjs">
+      ${tarjeta('pasos', t1[0], '◷', 'Turno de hoy', t1[1], t1[2])}
+      ${tarjeta('alertas', t2[0], '!', 'Alertas', t2[1], t2[2])}
+      ${tarjeta('bajo', t3[0], '▾', 'Bajo stock', t3[1], t3[2])}
+      ${t4 ? tarjeta('caja', t4[0], '$', 'Efectivo', t4[1], t4[2]) : ''}
+    </div>
+    <h3 class="inv-h hoy-h" id="hoyAlertas">Para revisar ahora <span class="mut">(toque una para ver el detalle)</span></h3>${htmlAlertas(L, 5)}
+    <h3 class="inv-h hoy-h">Últimos turnos</h3>
+    ${ult.length ? `<div class="tjs tjs-sm">${ult.map(t => { const [c, , txt] = GEST[t.gestion] || ['', '', t.gestion];
+      return `<button class="tj ${c}" data-turno="${esc(t.k)}"><span class="tj-t">${esc(diaTxt(t.fecha))} · ${esc(PER_TXT[t.per])}</span><b>${esc(txt)}</b><small>${esc(t.personas.map(nomT).join(', ')) || '—'} · ${t.sinComparar ? 'merma sin comparar' : 'merma ' + textoMerma(t)}</small></button>`; }).join('')}</div>`
       : '<p class="mut">Sin turnos en estas fechas.</p>'}
-    <h3 class="inv-h" style="margin-top:20px">Bajo stock</h3>${bajo}
-    ${D.ve_caja ? `<h3 class="inv-h" style="margin-top:20px">Efectivo <span class="mut">${D.caja_lectura ? '(al corte de las 22:30)' : '(solo usted)'}</span></h3>${A ? `<div class="cuenta"><div><span>Último conteo</span><b>${CC.pesos(A.habia)}</b></div><div><span>Entró después</span><b>${A.entro === null ? '—' : CC.pesos(A.entro)}</b></div><div><span>Retiros después</span><b>${CC.pesos(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${A.deberia === null ? '—' : CC.pesos(A.deberia)}</b></div></div>` : R ? '<p class="mut">Sin conteos.</p>' : '<p class="mut">Leyendo…</p>'}` : ''}`;
+    <details class="hoy-det" id="hoyPasos" ${pasos.some(e => e.estado === 'EN_CURSO' || e.estado === 'NO_REALIZADO') ? 'open' : ''}><summary>Aperturas y cierres de hoy</summary>
+      <div class="row" style="gap:6px">${chipsHoy || '<span class="mut">Hoy no hay procedimientos programados.</span>'}</div>
+      ${compHoy.length ? `<p class="${compMal.length ? 'aviso warn' : 'aviso ok'}" style="margin:10px 0 0">${compMal.length ? `<b>${compMal.length} de ${compHoy.length}</b> productos registrados hoy no coinciden con el stock online del CRM a esa hora.` : `Lo registrado hoy coincide con el stock online del CRM (${compHoy.length} productos) ✔`} <a href="#" data-ir="inv">Ver inventario del día</a></p>` : ''}</details>
+    <details class="hoy-det" id="hoyBajo" ${fsB && fsB.length ? 'open' : ''}><summary>Bajo stock</summary>${bajo}</details>
+    ${D.ve_caja ? `<details class="hoy-det" id="hoyCaja"><summary>Efectivo <span class="mut">${D.caja_lectura ? '(al corte de las 22:30)' : '(solo usted)'}</span></summary>${A ? `<div class="cuenta"><div><span>Último conteo</span><b>${CC.pesos(A.habia)}</b></div><div><span>Entró después</span><b>${A.entro === null ? '—' : CC.pesos(A.entro)}</b></div><div><span>Retiros después</span><b>${CC.pesos(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${A.deberia === null ? '—' : CC.pesos(A.deberia)}</b></div></div>` : R ? '<p class="mut">Sin conteos.</p>' : '<p class="mut">Leyendo…</p>'}<p style="margin:10px 0 0"><a href="#" data-ir="caja">Abrir Efectivo</a></p></details>` : ''}
+    ${D.ve_caja && !D.caja_lectura ? `<details class="hoy-det" id="hoyAvisos"><summary>Avisos por correo <span class="mut">(solo usted)</span></summary><div id="avisosCuerpo"><p class="mut">Leyendo…</p></div></details>` : ''}
+    ${Sx ? `<p class="mut" style="margin-top:14px">Respaldo de la planilla: ${Sx.respaldo ? 'último ' + fecha(Sx.respaldo.fecha) + ' (copia «' + esc(Sx.respaldo.copia) + '»)' : 'el primero se hará esta noche a las 03:00'}.</p>` : ''}`;
   $('#hoyAct').onclick = () => { st.caja = null; st.bajo = null; cargar(); };
   v.querySelectorAll('[data-ir]').forEach(a => { a.onclick = e => { e.preventDefault(); irA(a.dataset.ir); }; });
+  const abrir = id => { const d = $('#' + id); if (!d) return; if (d.tagName === 'DETAILS') d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  v.querySelectorAll('[data-tj]').forEach(b => { b.onclick = () => abrir({ pasos: 'hoyPasos', alertas: 'hoyAlertas', bajo: 'hoyBajo', caja: 'hoyCaja' }[b.dataset.tj]); });
+  v.querySelectorAll('[data-turno]').forEach(b => { b.onclick = () => { const t = TG.find(y => y.k === b.dataset.turno);
+    st.res = { per: 'otro', turno: t.per === 'DIA' ? '' : t.per, mov: false, desde: t.fecha, hasta: t.fecha }; irA('res'); }; });
   conectarAlertas(v, L);
+  const dAv = $('#hoyAvisos'); if (dAv) dAv.ontoggle = () => { if (dAv.open) pintarAvisos($('#avisosCuerpo')); };
+}
+
+/* 0.22.0: a quién le llegan los correos de efectivo (9:30) y de stock (agotado o menos de 5 g) */
+function pintarAvisos(c) {
+  llamar('avisos_ver', {}).then(r => {
+    c.innerHTML = `<p style="margin-top:0">Llega un correo cuando:</p>
+      <ul style="margin:0 0 10px 18px;padding:0"><li>a las ${esc(r.hora_caja)} la apertura no tiene el efectivo contado, o el conteo no cuadra con el cierre anterior;</li>
+      <li>un producto del inventario se agota en el CRM o le quedan menos de ${esc(r.stock_g)} g.</li></ul>
+      <label for="avPara">Correos que reciben los avisos (separados por coma)</label>
+      <input id="avPara" type="text" style="width:100%" autocomplete="email" inputmode="email" spellcheck="false" autocapitalize="off" value="${esc(r.para.join(', '))}" placeholder="nombre@gmail.com, otro@gmail.com">
+      <div class="row" style="margin-top:8px"><button id="avGuardar">Guardar</button><button class="sec" id="avProbar" ${r.para.length ? '' : 'disabled'}>Enviar correo de prueba</button></div>
+      <p class="mut" id="avMsg" role="status" style="margin-bottom:0">${r.para.length ? '' : 'Aún no llega a nadie: escriba al menos un correo y toque Guardar.'}</p>`;
+    const msg = $('#avMsg', c), boton = (b, fn) => { b.onclick = async () => { b.disabled = true; msg.textContent = 'Un momento…'; try { msg.textContent = await fn(); } catch (e) { msg.textContent = e.message; } finally { b.disabled = false; } }; };
+    boton($('#avGuardar', c), async () => { const x = await llamar('avisos_guardar', { para: $('#avPara', c).value }); $('#avProbar', c).disabled = !x.para.length; return x.para.length ? 'Guardado ✔ Le llegará a ' + x.para.join(', ') + '.' : 'Guardado: los avisos quedan apagados.'; });
+    boton($('#avProbar', c), async () => { const x = await llamar('avisos_probar', {}); return 'Correo de prueba enviado a ' + x.enviado + (x.enviado === 1 ? ' persona' : ' personas') + ' ✔ Revise la bandeja (y Spam la primera vez).'; });
+  }, e => { c.innerHTML = `<p class="aviso bad">${esc(e.message)}</p>`; });
 }
 
 /* ---------- Turnos: resultado de gestión y merma de cada turno ---------- */
