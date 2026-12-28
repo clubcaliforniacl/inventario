@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.22.3';
+var VERSION = '0.23.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -626,6 +626,9 @@ function accPesajesGuardar_(d, u) {
       // Sin ventas: lo anterior más lo repuesto desde entonces
       neto = Math.round((Number(b.neto) + repoDe(proc.sucursal_id, r.id, b)) * 100) / 100; bruto = Math.round((neto + tara) * 100) / 100;
       alerta = ''; metodo = 'SIN_MOVIMIENTO'; origen = b.procedimiento_id;
+    } else if (p.metodo === 'AGOTADO') {
+      // 0.23.0: «Se acabó»: queda en 0, sin pesar ni contar
+      neto = 0; bruto = tara; alerta = ''; metodo = 'AGOTADO';
     } else if (unidades) {
       // Conteo manual: la cantidad va en neto_g (y bruto_g), sin tara
       var c = Number(p.cantidad !== undefined ? p.cantidad : p.bruto_g);

@@ -6,7 +6,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Pesaje de inventario – Club California</title>
-<link rel="icon" type="image/png" href="img/logo.png?v=0.22.2">
+<link rel="icon" type="image/png" href="img/logo.png?v=0.23.0">
 <link rel="manifest" href="manifest-pesaje.webmanifest">
 <link rel="apple-touch-icon" href="img/icono-apple-180.png">
 <meta name="theme-color" content="#0f2236">
@@ -14,7 +14,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Inventario">
-<link rel="stylesheet" href="css/app.css?v=0.22.2">
+<link rel="stylesheet" href="css/app.css?v=0.23.0">
 <style>
 .seq{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px}
 .paso{border:2px solid var(--line);border-radius:16px;padding:16px;display:grid;gap:6px;background:var(--card);text-align:left;color:var(--ink);font-weight:500;min-height:120px;align-content:start}
@@ -32,6 +32,13 @@
 .barra{height:12px;border-radius:99px;background:#e9e1d6;overflow:hidden}.barra i{display:block;height:100%;background:var(--ok);transition:width .3s}
 .actual h2{font-size:clamp(28px,5vw,44px)}
 .solo-tel{display:none}
+/* 0.23.0: elegir producto y cuál sigue, a la vista */
+.nav-prod{display:grid;grid-template-columns:auto 1fr;gap:8px;align-items:center}
+.nav-prod button{min-height:44px;padding:6px 12px;font-size:15px}
+#btnSig{justify-content:flex-start;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block}
+.lista.elegir{max-height:none;overflow:visible}
+.lista.elegir button{min-height:46px}
+.modal #eBus{font-size:17px}
 /* 0.20.3: teléfono (ej. Redmi): todo más compacto, Confirmar bajo el contador y sin listas con desplazamiento interno */
 @media(max-width:640px){
   main{padding:8px;gap:8px}
@@ -59,13 +66,16 @@
   .peso.conteo .big.sec{min-height:56px}
   .peso .valor{font-size:48px}
   .lista{max-height:none;overflow:visible}
-  .lista button{min-height:44px;padding:6px 8px}
+  .lista button{min-height:40px;padding:4px 8px;font-size:15px}
+  .lista h4{margin:6px 0 0!important}
+  .nav-prod button{min-height:42px;font-size:14px;padding:4px 10px}
+  .modal{padding:6px;align-items:start}.modal>div{max-height:96vh;padding:12px;gap:8px}
 }
 </style>
 </head>
 <body>
 <div class="top">
-  <img class="logo" src="img/logo.png?v=0.22.2" alt="" width="44" height="44"><div class="brand">Club California<small id="subt">Pesaje de inventario</small></div>
+  <img class="logo" src="img/logo.png?v=0.23.0" alt="" width="44" height="44"><div class="brand">Club California<small id="subt">Pesaje de inventario</small></div>
   <span class="chip" id="chipCola" role="status" aria-live="polite" title="Registros pendientes de enviar">—</span>
   <span class="chip" id="chipBal" role="status" aria-live="polite">Balanza sin conectar</span>
   <button class="sm" id="btnBal">Conectar balanza</button>
@@ -73,8 +83,8 @@
   <button class="ghost sm hidden" id="btnSalir">Salir</button>
 </div>
 <div id="app"><main><p class="mut">Cargando…</p></main></div>
-<script src="js/balanza.js?v=0.22.2"></script>
-<script src="js/comun.js?v=0.22.2"></script>
-<script src="js/pesaje.js?v=0.22.2"></script>
+<script src="js/balanza.js?v=0.23.0"></script>
+<script src="js/comun.js?v=0.23.0"></script>
+<script src="js/pesaje.js?v=0.23.0"></script>
 </body>
 </html>

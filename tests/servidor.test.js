@@ -267,6 +267,21 @@ test('0.22.1: Daniel ve el efectivo en tiempo real y registra retiros, pero no c
   assert.equal(pedir('caja_corregir', { id: 'C9', billetes: 1, monedas: 0, motivo: 'x' }, d).codigo, 'PERMISO');
 });
 
+test('0.23.0: «Se acabó» deja el producto en 0, sin alerta, por peso y por unidades', () => {
+  iniciar();
+  const s = entrar(IDS.trab), f = entrar(IDS.felipe);
+  const g = pedir('recipiente_crear', { producto: 'Cepa vacía', sucursal_id: 'VIT', tara_g: 110, categoria: 'Flores' }, f).recipiente;
+  const u = pedir('recipiente_crear', { producto: 'Papelillos', sucursal_id: 'VIT', medida: 'UNIDADES', categoria: 'Accesorios' }, f).recipiente;
+  assert.ok(pedir('procedimiento_iniciar', { id: 'pa', sucursal_id: 'VIT', tipo: 'APERTURA', turno: 'AM' }, s).ok);
+  const r = pedir('pesajes_guardar', { pesajes: [
+    { id: 'a1', procedimiento_id: 'pa', recipiente_id: g.id, bruto_g: 110, metodo: 'AGOTADO', observacion: 'Se acabó' },
+    { id: 'a2', procedimiento_id: 'pa', recipiente_id: u.id, bruto_g: 0, metodo: 'AGOTADO', observacion: 'Se acabó' }] }, s);
+  assert.ok(r.ok, r.error);
+  const ps = tabla_('Pesajes');
+  assert.deepEqual(ps.map(x => [x.metodo, x.neto_g, x.alerta]), [['AGOTADO', 0, ''], ['AGOTADO', 0, '']]);
+  assert.equal(ps[0].bruto_g, 110, 'el peso total es el del envase vacío');
+});
+
 test('0.22.3: si el CRM responde, Efectivo no muestra «El CRM no está conectado»', () => {
   iniciar();
   const f = entrar(IDS.felipe), d = entrar(IDS.daniel), hoy = fechaOp_(new Date());

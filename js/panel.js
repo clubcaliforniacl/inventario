@@ -371,7 +371,7 @@ const colsPesaje = () => [
   { h: 'Tara g', num: 1, v: p => uP(p) ? '—' : g(p.tara_g), csv: p => uP(p) ? '' : Number(p.tara_g) },
   { h: 'Contenido', num: 1, v: p => `<b>${cant(p.neto_g, uP(p))}</b>`, csv: p => Number(p.neto_g) },
   { h: 'Unidad', v: null, csv: p => uP(p) ? 'u' : 'g' },
-  { h: 'Método', v: p => p.metodo === 'MANUAL' ? tag('MANUAL', 'warn') : p.metodo === 'SIN_MOVIMIENTO' ? tag('Sin movimiento', '') : p.metodo === 'TRASPASO' ? tag('Traspaso', '') : p.metodo === 'CONTEO' ? 'Conteo' : 'Bluetooth', k: 'metodo' },
+  { h: 'Método', v: p => p.metodo === 'MANUAL' ? tag('MANUAL', 'warn') : p.metodo === 'SIN_MOVIMIENTO' ? tag('Sin movimiento', '') : p.metodo === 'TRASPASO' ? tag('Traspaso', '') : p.metodo === 'AGOTADO' ? tag('Se acabó', '') : p.metodo === 'CONTEO' ? 'Conteo' : 'Bluetooth', k: 'metodo' },
   { h: 'Alerta', v: p => alertaTags(p.alerta), k: 'alerta' },
   { h: 'Responsable', v: p => esc(nomT(p.trabajadora_id)), csv: p => nomT(p.trabajadora_id) },
   { h: 'Observación', v: p => esc(p.observacion) + (p.reemplaza_id ? ` ${tag('Corrección: ' + p.motivo_correccion, 'info')}` : '') + (p.vigente ? '' : ` ${tag('Reemplazado', '')}`), csv: p => p.observacion },

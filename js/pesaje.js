@@ -324,7 +324,7 @@ function pintarLista() {
     if (dos && esU(r) !== parte) { parte = esU(r); cat = null; cab = `<h3 class="parte">${parte ? '2 · Contar unidades' : '1 · Pesar con balanza'}</h3>`; }
     cab += (r.categoria || '') !== cat ? (cat = r.categoria || '', cat ? `<h4 style="margin:10px 0 2px;font-size:13px;color:var(--mut)">${esc(cat)}</h4>` : '') : '';
     return cab + `<button data-id="${esc(r.id)}" class="${r.id === st.actual ? 'act' : ''} ${p ? (p.alerta ? 'al' : 'ok') : ''}">
-      <span class="ic">${p ? (p.alerta ? '!' : p.metodo === 'SIN_MOVIMIENTO' ? '=' : '✔') : ''}</span><span><b>${esc(r.producto)}</b> <span class="mut" style="font-size:12px">${esc(r.id)}${esVendido(r.id) ? ' · <b>vendido</b>' : ''}</span></span><small>${p ? cant(p.neto_g, esU(r), 1) : esU(r) ? 'contar' : ''}</small></button>`;
+      <span class="ic">${p ? (p.alerta ? '!' : icono(p)) : ''}</span><span><b>${esc(r.producto)}</b> <span class="mut" style="font-size:12px">${esc(r.id)}${esVendido(r.id) ? ' · <b>vendido</b>' : ''}</span></span><small>${p ? cant(p.neto_g, esU(r), 1) : esU(r) ? 'contar' : ''}</small></button>`;
   }).join('');
   if ($('#lVer')) $('#lVer').onclick = e => { e.stopPropagation(); st.soloVend = false; guardarActivo(); pintarLista(); };
   if ($('#lSolo')) $('#lSolo').onclick = e => { e.stopPropagation(); st.soloVend = true; guardarActivo(); const v = recs().find(r => esVendido(r.id) && !st.pesados[r.id]); if (v) st.actual = v.id; pintarActual(); pintarLista(); };
@@ -340,7 +340,8 @@ function pintarActual() {
   $('#actual').innerHTML = `
     <div class="row spread"><div><p class="mut" style="margin:0">${partes().u.length ? `<b>Parte 1 · Pesar</b> · ${partes().p.indexOf(r) + 1} de ${partes().p.length}` : `Recipiente ${recs().indexOf(r) + 1} de ${recs().length}`}</p>
       <h2>${esc(r.producto)}</h2><p class="mut" style="margin:2px 0 0">${esc(r.id)}${r.categoria ? ' · ' + esc(r.categoria) : ''}</p></div>
-      <div class="row">${b ? `<button class="sec sm" id="btnSM" title="No se vendió: repite ${g(b.neto)} g">Sin movimiento</button>` : ''}<button class="sec sm" id="btnMan">Ingresar a mano</button><button class="sec sm" id="btnSalta">Saltar ›</button></div></div>
+      <div class="row">${b ? `<button class="sec sm" id="btnSM" title="No se vendió: repite ${g(b.neto)} g">Sin movimiento</button>` : ''}<button class="sec sm" id="btnAgo">Se acabó</button><button class="sec sm" id="btnMan">Ingresar a mano</button></div></div>
+    ${navHtml(r)}
     ${p ? `<p class="aviso warn" style="margin:0">Ya pesado: ${g(p.neto_g)} g neto. Si lo pesa de nuevo se registrará como <b>corrección</b>.</p>` : ''}
     <div class="peso" id="pv"><div class="valor" id="vBruto">—<small>g</small></div><span class="chip" id="vEst" role="status" aria-live="polite"></span></div>
     <div class="cuenta"><div><span>Peso total</span><b id="cB">—</b></div><div><span>− Recipiente (tara)</span><b>${g(r.tara_g)}</b></div><div class="neto"><span>= Producto (neto)</span><b id="cN">—</b></div></div>
@@ -351,8 +352,49 @@ function pintarActual() {
   $('#btnOk').onclick = confirmarPeso;
   $('#btnMan').onclick = manual;
   if ($('#btnSM')) $('#btnSM').onclick = () => sinMovimiento(r);
-  $('#btnSalta').onclick = () => { st.actual = siguiente(r.id) || r.id; pintarActual(); pintarLista(); };
+  conectarNav(r);
   refrescar();
+}
+
+/** 0.23.0: en el teléfono se ve cuál sigue y se elige cualquier producto sin bajar por la lista. */
+function navHtml(r) {
+  const s = siguiente(r.id), sr = s && s !== r.id ? recs().find(x => x.id === s) : null;
+  return `<div class="nav-prod"><button class="sec" id="btnElegir" aria-haspopup="dialog">☰ Elegir producto</button>${sr ? `<button class="sec" id="btnSig">Sigue: <b>${esc(sr.producto)}</b> ›</button>` : '<span class="mut">No quedan pendientes</span>'}</div>`;
+}
+function irA(id) { st.actual = id; pintarActual(); pintarLista(); alActual(); }
+function conectarNav(r) {
+  $('#btnElegir').onclick = elegirProducto;
+  if ($('#btnSig')) $('#btnSig').onclick = () => irA(siguiente(r.id));
+  $('#btnAgo').onclick = () => seAcabo(r);
+}
+/** Ventana para elegir producto: buscar por nombre, primero los que faltan. */
+function elegirProducto() {
+  let soloFaltan = pendientes().length > 0;
+  const v = ventana('Elegir producto', `<input id="eBus" type="search" placeholder="Buscar por nombre" aria-label="Buscar producto" autocomplete="off">
+    <div class="row"><button class="sm" id="eFal"></button><button class="sm sec" id="eTod">Todos (${recs().length})</button></div>
+    <div class="lista elegir" id="eLis"></div>`);
+  const q = v.el.querySelector('#eBus'), lis = v.el.querySelector('#eLis'), bF = v.el.querySelector('#eFal'), bT = v.el.querySelector('#eTod');
+  const pintar = () => {
+    const t = q.value.trim().toLowerCase(), sv = soloVend();
+    bF.textContent = `Faltan (${pendientes().length})`; bF.className = 'sm' + (soloFaltan ? '' : ' sec'); bT.className = 'sm' + (soloFaltan ? ' sec' : '');
+    const l = recs().filter(r => (!sv || esVendido(r.id)) && (!soloFaltan || !st.pesados[r.id]) && (!t || (r.producto + ' ' + r.id).toLowerCase().includes(t)));
+    lis.innerHTML = l.length ? l.map(r => { const p = st.pesados[r.id];
+      return `<button data-id="${esc(r.id)}" class="${r.id === st.actual ? 'act' : ''} ${p ? (p.alerta ? 'al' : 'ok') : ''}"><span class="ic">${p ? (p.alerta ? '!' : icono(p)) : ''}</span><span><b>${esc(r.producto)}</b> <span class="mut" style="font-size:12px">${esU(r) ? 'contar' : 'pesar'}</span></span><small>${p ? cant(p.neto_g, esU(r), 1) : ''}</small></button>`; }).join('')
+      : `<p class="mut">${soloFaltan ? 'No falta ninguno' + (t ? ' con ese nombre' : '') + '.' : 'Ningún producto con ese nombre.'}</p>`;
+  };
+  q.oninput = pintar;
+  bF.onclick = () => { soloFaltan = true; pintar(); };
+  bT.onclick = () => { soloFaltan = false; pintar(); };
+  lis.onclick = e => { const b = e.target.closest('[data-id]'); if (b) { v.cerrar(); irA(b.dataset.id); } };
+  pintar();
+  if (esTel()) bF.focus();   // en el teléfono no abre el teclado: se busca solo si se toca el buscador
+}
+const icono = p => p.metodo === 'SIN_MOVIMIENTO' ? '=' : p.metodo === 'AGOTADO' ? '0' : '✔';
+/** 0.23.0: «Se acabó»: el producto quedó en 0 (no hay que pesarlo ni contarlo). */
+async function seAcabo(r) {
+  if (!(await confirmar('¿Se acabó ' + r.producto + '?', 'Quedará registrado en 0' + (esU(r) ? ' unidades' : ' g') + '. Úselo solo si no queda nada.', { si: 'Sí, se acabó' }))) return;
+  const corr = await motivoCorreccion(r); if (corr === false) return;
+  registrar(r, { bruto_g: esU(r) ? 0 : Number(r.tara_g), metodo: 'AGOTADO', observacion: 'Se acabó' }, corr);
 }
 
 /** Productos por unidades: se cuentan a mano (sin balanza). */
@@ -360,7 +402,8 @@ function pintarConteo(r, p, b) {
   $('#actual').innerHTML = `
     <div class="row spread"><div><p class="mut" style="margin:0"><b>Parte 2 · Contar unidades</b> · ${partes().u.indexOf(r) + 1} de ${partes().u.length}</p>
       <h2>${esc(r.producto)}</h2><p class="mut" style="margin:2px 0 0">${esc(r.id)}${r.categoria ? ' · ' + esc(r.categoria) : ''}</p></div>
-      <div class="row">${b ? `<button class="sec sm" id="btnSM" title="No se vendió: repite ${cant(b.neto, true)}">Sin movimiento</button>` : ''}<button class="sec sm" id="btnSalta">Saltar ›</button></div></div>
+      <div class="row">${b ? `<button class="sec sm" id="btnSM" title="No se vendió: repite ${cant(b.neto, true)}">Sin movimiento</button>` : ''}<button class="sec sm" id="btnAgo">Se acabó</button></div></div>
+    ${navHtml(r)}
     ${!p && partes().p.some(x => !st.pesados[x.id]) ? `<p class="aviso" style="margin:0">Primero termine de <b>pesar</b>: faltan ${partes().p.filter(x => !st.pesados[x.id]).length} envases. Puede contar ahora si lo prefiere.</p>` : ''}
     ${p ? `<p class="aviso warn" style="margin:0">Ya contado: ${cant(p.neto_g, true)}. Si lo registra de nuevo quedará como <b>corrección</b>.</p>` : ''}
     <div class="peso conteo" id="pv"><span class="chip">Cuente las unidades y escriba el total</span>
@@ -389,7 +432,7 @@ function pintarConteo(r, p, b) {
   $('#cMas').onclick = () => sumar(1);
   $('#btnOk').onclick = confirmarConteo;
   if ($('#btnSM')) $('#btnSM').onclick = () => sinMovimiento(r);
-  $('#btnSalta').onclick = () => { st.actual = siguiente(r.id) || r.id; pintarActual(); pintarLista(); };
+  conectarNav(r);
   if (matchMedia('(min-width: 640px)').matches) inp.focus();
 }
 const TXT_ALERTA_U = {
@@ -455,7 +498,7 @@ async function motivoCorreccion(r) {
 }
 
 function registrar(r, d, corr) {
-  const calc = alertas(d.bruto_g, r);
+  const calc = d.metodo === 'AGOTADO' ? { neto: 0, alerta: '' } : alertas(d.bruto_g, r);
   const p = Object.assign({ id: uuid(), procedimiento_id: st.proc.id, recipiente_id: r.id, fecha_hora: new Date().toISOString() }, d, corr || {});
   st.pesados[r.id] = Object.assign({}, p, { neto_g: calc.neto, tara_g: esU(r) ? 0 : r.tara_g, alerta: calc.alerta });
   guardarActivo(); CC.tocarSesion();
