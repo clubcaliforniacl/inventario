@@ -70,8 +70,8 @@ La página y el servidor pueden tener versiones distintas. Cada uno acepta los p
 ## Avisos por correo (0.22.0)
 
 - Los envía el reloj de 5 minutos (`fotoStockCRM`, que llama a `avisosAutomaticos_`), desde la cuenta dueña de la planilla.
-- **Efectivo:** desde las 9:30, una vez al día por sucursal con turno: si la apertura no se hizo, si no se contó el efectivo o si el conteo no cuadra con el cierre anterior (cualquier diferencia).
-- **Stock:** cada 15 minutos mira el stock del CRM de los productos del inventario: avisa los agotados y los que tienen menos de 5 g. Una vez por producto; si se repone y vuelve a bajar, avisa de nuevo.
+- **Efectivo:** desde las 9:30, una vez al día por sucursal con turno: si la apertura no se hizo, si no se contó el efectivo o si el conteo no cuadra con el cierre anterior (cualquier diferencia). Si a esa hora faltaba la apertura o el conteo, avisa eso una vez y sigue revisando: cuando se cuenta, avisa de nuevo solo si no cuadra.
+- **Stock:** cada 15 minutos mira el stock del CRM de los productos del inventario: avisa los agotados y los que tienen menos de 5 g. Una vez por producto; si se repone y vuelve a bajar, avisa de nuevo. Si el correo no se pudo enviar, lo reintenta a los 15 minutos.
 - **A quién:** lo elige solo el dueño del efectivo en *Panel › Hoy › Avisos por correo* (hasta 5 correos), con botón de prueba.
 - **Permiso de Google:** la primera vez hay que abrir el editor de Apps Script, elegir la función `autorizarAvisos` y tocar *Ejecutar*. Google pide el permiso para enviar correos. Sin eso no sale ningún correo.
 - Auditoría anota cada aviso enviado, sin montos.

@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.22.1';
+var VERSION = '0.22.2';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -891,7 +891,7 @@ function accCajaCorregir_(d, u) {
 
 /* ---------- 0.22.0: avisos por correo ----------
  * Los envía el reloj de cada 5 minutos (fotoStockCRM), con la cuenta dueña de la planilla. A quién: lo elige Felipe en el Panel.
- *  · Efectivo: desde las 9:30, una vez al día por sucursal con turno, si la apertura no tiene conteo o el conteo no cuadra.
+ *  · Efectivo: desde las 9:30, por sucursal con turno: una vez si falta la apertura o el conteo, y otra si después el conteo no cuadra.
  *  · Stock: cuando un producto del inventario se agota en el CRM o le quedan menos de AVISO_STOCK_G gramos (una vez por cambio). */
 var AVISO_HORA_CAJA = '09:30', AVISO_STOCK_G = 5, AVISO_STOCK_CADA_MIN = 15;
 function avisosPara_() {
@@ -909,7 +909,8 @@ function enviarAviso_(tipo, asunto, texto) {
 function usuarioCaja_() { return { id: CAJA_USUARIOS[0], rol: 'ADMIN', sucursales: [] }; }
 function pesosTxt_(n) { return (n < 0 ? '−$' : '$') + Math.abs(Math.round(n)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.'); }
 
-/** Revisa el efectivo de la apertura de hoy. Devuelve el aviso (o null si todo cuadra). No envía nada. */
+/** Revisa el efectivo de la apertura de hoy. Devuelve el aviso (o null si todo cuadra). No envía nada.
+ * provisorio: falta la apertura, el conteo o el CRM; se avisa una vez y se sigue revisando hasta poder comparar. */
 function revisarCajaApertura_(suc, hoy, ahora) {
   var sec = secuenciaDia_(suc, hoy);
   if (!sec.length) return null;
@@ -917,12 +918,12 @@ function revisarCajaApertura_(suc, hoy, ahora) {
   var p = tablaUltimas_('Procedimientos', FILAS_RECIENTES).filter(function (x) {
     return x.sucursal_id === suc && fechaTxt_(x.fecha_operacional) === hoy && x.tipo === 'APERTURA' && x.turno === turno && !x.traspaso_de; })[0];
   var hora = iso_(ahora).slice(11, 16);
-  if (!p) return { asunto: 'Apertura ' + nomSuc + ': no se ha hecho', texto: 'Son las ' + hora + ' y la apertura de hoy en ' + nomSuc + ' todavía no se ha comenzado en el inventario, así que el efectivo no se ha contado.' };
+  if (!p) return { provisorio: true, asunto: 'Apertura ' + nomSuc + ': no se ha hecho', texto: 'Son las ' + hora + ' y la apertura de hoy en ' + nomSuc + ' todavía no se ha comenzado en el inventario, así que el efectivo no se ha contado.' };
   var r = accCajaVer_({ sucursal_id: suc, desde: hoy, hasta: hoy }, usuarioCaja_());
   var c = r.conteos.filter(function (x) { return x.dia === hoy && x.tipo === 'APERTURA' && x.turno === turno; }).pop();
-  if (!c) return { asunto: 'Apertura ' + nomSuc + ': falta contar el efectivo', texto: 'Son las ' + hora + ' y en la apertura de hoy en ' + nomSuc + ' (' + (nombres_()[p.trabajadora_id] || p.trabajadora_id) + ') todavía no se ha contado el efectivo.' };
+  if (!c) return { provisorio: true, asunto: 'Apertura ' + nomSuc + ': falta contar el efectivo', texto: 'Son las ' + hora + ' y en la apertura de hoy en ' + nomSuc + ' (' + (nombres_()[p.trabajadora_id] || p.trabajadora_id) + ') todavía no se ha contado el efectivo.' };
   var quien = nombres_()[c.trabajadora_id] || c.trabajadora_id, base = 'Apertura de hoy en ' + nomSuc + ', contó ' + quien + ' a las ' + c.fecha.slice(11, 16) + '.\n\nContado: ' + pesosTxt_(c.contado) + ' (billetes ' + pesosTxt_(c.billetes) + ', monedas ' + pesosTxt_(c.monedas) + ')';
-  if (c.diferencia === null) return c.primero ? null : { asunto: 'Apertura ' + nomSuc + ': efectivo sin comparar', texto: base + '\nNo se pudo comparar con el cierre anterior: ' + (r.aviso || 'el CRM no respondió') + '.' };
+  if (c.diferencia === null) return c.primero ? null : { provisorio: true, asunto: 'Apertura ' + nomSuc + ': efectivo sin comparar', texto: base + '\nNo se pudo comparar con el cierre anterior: ' + (r.aviso || 'el CRM no respondió') + '.' };
   if (!c.diferencia) return null;
   return { asunto: 'Apertura ' + nomSuc + ': ' + (c.diferencia < 0 ? 'faltan ' : 'sobran ') + pesosTxt_(Math.abs(c.diferencia)),
     texto: base + '\nDebería haber: ' + pesosTxt_(c.deberia) + '\n  (cierre anterior ' + pesosTxt_(c.habia) + ' + ventas en efectivo ' + pesosTxt_(c.entro || 0) + ' − retiros ' + pesosTxt_(c.salio || 0) + ')' +
@@ -944,14 +945,17 @@ function stockCritico_(suc) {
   });
   return res;
 }
-/** Compara con lo ya avisado: solo lo nuevo (o lo que pasó de «poco» a «agotado»). Guarda el estado actual. */
+/** Compara con lo ya avisado: solo lo nuevo (o lo que pasó de «poco» a «agotado»). No guarda: eso lo hace guardarStockAvisado_ después de enviar. */
 function novedadesStock_(suc, actual) {
   var props = PropertiesService.getScriptProperties(), clave = 'AVISO_STOCK_' + suc, antes = {};
   try { antes = JSON.parse(props.getProperty(clave) || '{}'); } catch (e) { antes = {}; }
   var nuevos = Object.keys(actual).filter(function (n) { return !antes[n] || (antes[n] === 'BAJO' && actual[n].estado === 'AGOTADO'); });
-  var guardar = {}; Object.keys(actual).forEach(function (n) { guardar[n] = actual[n].estado; });
-  props.setProperty(clave, JSON.stringify(guardar));
   return nuevos.map(function (n) { return Object.assign({ nombre: n }, actual[n]); });
+}
+/** 0.22.2: se llama con el correo ya enviado (o sin nada que avisar). Si el envío falla, no se guarda y se reintenta a los 15 minutos. */
+function guardarStockAvisado_(suc, actual) {
+  var guardar = {}; Object.keys(actual).forEach(function (n) { guardar[n] = actual[n].estado; });
+  PropertiesService.getScriptProperties().setProperty('AVISO_STOCK_' + suc, JSON.stringify(guardar));
 }
 
 /** Lo llama el reloj de cada 5 minutos. Cada parte falla por separado, sin detener el resto. */
@@ -964,8 +968,10 @@ function avisosAutomaticos_(ahora) {
       if (hhmm >= AVISO_HORA_CAJA && props.getProperty('AVISO_CAJA_' + s.id) !== hoy) {
         try {
           var a = revisarCajaApertura_(s.id, hoy, ahora);
-          if (a) enviarAviso_('EFECTIVO_APERTURA', a.asunto, a.texto);
-          props.setProperty('AVISO_CAJA_' + s.id, hoy);
+          var pend = hoy + '|PENDIENTE', yaAvisado = props.getProperty('AVISO_CAJA_' + s.id) === pend;
+          if (a && !(a.provisorio && yaAvisado)) enviarAviso_('EFECTIVO_APERTURA', a.asunto, a.texto);
+          var estado = a && a.provisorio ? pend : hoy;   // 0.22.2: si faltaba el conteo, más tarde se revisa si cuadra
+          if (!(yaAvisado && estado === pend)) props.setProperty('AVISO_CAJA_' + s.id, estado);
         } catch (e) { Logger.log('Aviso efectivo ' + s.id + ': ' + e.message); }
       }
     });
@@ -974,14 +980,15 @@ function avisosAutomaticos_(ahora) {
       props.setProperty('AVISO_STOCK_T', String(ahora.getTime()));
       tabla_('Sucursales').filter(function (s) { return verdad_(s.activa); }).forEach(function (s) {
         try {
-          var n = novedadesStock_(s.id, stockCritico_(s.id));
-          if (!n.length) return;
+          var critico = stockCritico_(s.id), n = novedadesStock_(s.id, critico);
+          if (!n.length) { guardarStockAvisado_(s.id, critico); return; }
           var ag = n.filter(function (x) { return x.estado === 'AGOTADO'; }), po = n.filter(function (x) { return x.estado === 'BAJO'; });
           var lin = function (x) { return '  • ' + x.producto + (x.producto !== x.nombre ? ' (' + x.nombre + ' en el CRM)' : '') + (x.estado === 'BAJO' ? ': quedan ' + String(x.stock).replace('.', ',') + ' g' : ''); };
           var nomSuc = s.nombre || s.id;
           enviarAviso_('STOCK', nomSuc + ': ' + (ag.length ? ag.length + ' agotado' + (ag.length > 1 ? 's' : '') : '') + (ag.length && po.length ? ' y ' : '') + (po.length ? po.length + ' con menos de ' + AVISO_STOCK_G + ' g' : ''),
             'Según el stock del CRM en ' + nomSuc + ' (' + hhmm + '):\n\n' + (ag.length ? 'Agotados:\n' + ag.map(lin).join('\n') + '\n\n' : '') + (po.length ? 'Con menos de ' + AVISO_STOCK_G + ' g:\n' + po.map(lin).join('\n') + '\n\n' : '') +
             'Solo se avisa una vez por producto; si se repone y vuelve a bajar, llega un aviso nuevo.');
+          guardarStockAvisado_(s.id, critico);
         } catch (e) { Logger.log('Aviso stock ' + s.id + ': ' + e.message); }
       });
     }

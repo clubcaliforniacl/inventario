@@ -224,12 +224,13 @@ test('0.22.0: a las 9:30 avisa una sola vez si la apertura no se hizo', () => {
 
 test('0.22.0: stock: avisa lo nuevo una vez, y otra vez si pasa de poco a agotado', () => {
   iniciar();
-  const a = novedadesStock_('VIT', { 'Cepa A': { estado: 'BAJO', stock: 3, unidad: 'g', producto: 'Cepa A' }, 'Cepa B': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa B' } });
+  const revisar = x => { const n = novedadesStock_('VIT', x); guardarStockAvisado_('VIT', x); return n; };
+  const a = revisar({ 'Cepa A': { estado: 'BAJO', stock: 3, unidad: 'g', producto: 'Cepa A' }, 'Cepa B': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa B' } });
   assert.equal(a.length, 2);
-  assert.equal(novedadesStock_('VIT', { 'Cepa A': { estado: 'BAJO', stock: 2, unidad: 'g', producto: 'Cepa A' }, 'Cepa B': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa B' } }).length, 0);
-  const c = novedadesStock_('VIT', { 'Cepa A': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa A' } });
+  assert.equal(revisar({ 'Cepa A': { estado: 'BAJO', stock: 2, unidad: 'g', producto: 'Cepa A' }, 'Cepa B': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa B' } }).length, 0);
+  const c = revisar({ 'Cepa A': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa A' } });
   assert.deepEqual(c.map(x => x.nombre), ['Cepa A']);
-  assert.equal(novedadesStock_('VIT', { 'Cepa B': { estado: 'BAJO', stock: 1, unidad: 'g', producto: 'Cepa B' } }).length, 1, 'repuesta y vuelve a bajar: aviso nuevo');
+  assert.equal(revisar({ 'Cepa B': { estado: 'BAJO', stock: 1, unidad: 'g', producto: 'Cepa B' } }).length, 1, 'repuesta y vuelve a bajar: aviso nuevo');
 });
 
 test('0.22.0: a las 9:30 avisa si el efectivo de la apertura no cuadra con el cierre anterior', () => {
@@ -264,4 +265,43 @@ test('0.22.1: Daniel ve el efectivo en tiempo real y registra retiros, pero no c
   assert.ok(pedir('caja_retiro', { id: 'R9', sucursal_id: 'VIT', monto: 1000, retirado_por: IDS.daniel }, d).ok);
   assert.equal(pedir('caja_anular', { id: 'R9', motivo: 'x' }, d).codigo, 'PERMISO');
   assert.equal(pedir('caja_corregir', { id: 'C9', billetes: 1, monedas: 0, motivo: 'x' }, d).codigo, 'PERMISO');
+});
+
+test('0.22.2: stock: si el correo falla, se reintenta en la revisión siguiente', () => {
+  iniciar();
+  const antes = [stockCritico_, crmListo_, MailApp.sendEmail, revisarCajaApertura_], teniaMin = 'crmMinimos_' in global, min = global.crmMinimos_;
+  const props = PropertiesService.getScriptProperties();
+  props.setProperty('AVISOS_PARA', JSON.stringify(['felipe@club.cl']));
+  stockCritico_ = suc => suc === 'VIT' ? { 'Cepa A': { estado: 'AGOTADO', stock: 0, unidad: 'g', producto: 'Cepa A' } } : {};
+  crmListo_ = () => true; global.crmMinimos_ = () => ({}); revisarCajaApertura_ = () => null;
+  const T = new Date(fechaOp_(new Date()) + 'T12:00:00-03:00'), mas = m => new Date(T.getTime() + m * 6e4);
+  const deStock = () => MailApp.enviados.filter(e => /agotado/.test(e.subject)).length;
+  try {
+    MailApp.enviados.length = 0;
+    MailApp.sendEmail = () => { throw new Error('sin permiso'); };
+    avisosAutomaticos_(T);
+    assert.equal(props.getProperty('AVISO_STOCK_VIT'), null, 'no queda como avisado');
+    MailApp.sendEmail = antes[2];
+    avisosAutomaticos_(mas(15)); assert.equal(deStock(), 1, 'se reintenta');
+    avisosAutomaticos_(mas(30)); assert.equal(deStock(), 1, 'ya enviado: no repite');
+  } finally { [stockCritico_, crmListo_, MailApp.sendEmail, revisarCajaApertura_] = antes; if (teniaMin) global.crmMinimos_ = min; else delete global.crmMinimos_; }
+});
+
+test('0.22.2: efectivo: tras avisar que falta la apertura, avisa también si el conteo no cuadra', () => {
+  iniciar();
+  const antes = [revisarCajaApertura_, crmListo_, tabla_];
+  PropertiesService.getScriptProperties().setProperty('AVISOS_PARA', JSON.stringify(['felipe@club.cl']));
+  crmListo_ = () => false;
+  tabla_ = n => n === 'Sucursales' ? [{ id: 'VIT', nombre: 'Vitacura', activa: true }] : antes[2](n);
+  let r = { provisorio: true, asunto: 'falta', texto: 'x' }, llamadas = 0;
+  revisarCajaApertura_ = () => { llamadas++; return r; };
+  const T = new Date(fechaOp_(new Date()) + 'T09:35:00-03:00'), en = m => avisosAutomaticos_(new Date(T.getTime() + m * 6e4));
+  const asuntos = () => MailApp.enviados.map(e => e.subject.split(' · ')[1]);
+  try {
+    MailApp.enviados.length = 0;
+    en(0); en(5); assert.deepEqual(asuntos(), ['falta'], 'lo provisorio se avisa una vez');
+    r = { asunto: 'faltan $3.000', texto: 'x' };
+    en(10); en(15); assert.deepEqual(asuntos(), ['falta', 'faltan $3.000']);
+    assert.equal(llamadas, 3, 'con la diferencia avisada ya no se revisa más');
+  } finally { [revisarCajaApertura_, crmListo_, tabla_] = antes; }
 });
