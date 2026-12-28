@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.22.2';
+var VERSION = '0.22.3';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -826,8 +826,8 @@ function accCajaVer_(d, u) {
   var inicio = previo || conteos[0], ventas = null, aviso = '';
   if (inicio) {
     if (crmListo_() && typeof crmEfectivo_ === 'function') { try { ventas = crmEfectivo_(d.sucursal_id, inicio.t); } catch (e) { aviso = e.message; } }
+    else aviso = 'El CRM no está conectado';   // 0.22.3: el "else" había quedado pegado al filtro del corte y avisaba aunque el CRM sí respondiera
     if (ventas && corte) ventas = ventas.filter(function (v) { return (v.t || v.fecha) <= corte; });
-    else aviso = 'El CRM no está conectado';
   }
   var entre = function (xs, a, b) { return xs.reduce(function (s, x) { var t = x.t || x.fecha; return t > a && (!b || t <= b) ? s + x.monto : s; }, 0); };
   // 0.18.0: las ventas en efectivo que en el CRM siguen "pendiente" de pago no se suman: se muestran aparte

@@ -267,6 +267,25 @@ test('0.22.1: Daniel ve el efectivo en tiempo real y registra retiros, pero no c
   assert.equal(pedir('caja_corregir', { id: 'C9', billetes: 1, monedas: 0, motivo: 'x' }, d).codigo, 'PERMISO');
 });
 
+test('0.22.3: si el CRM responde, Efectivo no muestra «El CRM no está conectado»', () => {
+  iniciar();
+  const f = entrar(IDS.felipe), d = entrar(IDS.daniel), hoy = fechaOp_(new Date());
+  agregar_('Procedimientos', { id: 'P8', sucursal_id: 'VIT', fecha_operacional: hoy, tipo: 'APERTURA', turno: 'AM', estado: 'COMPLETO', trabajadora_id: IDS.trab, inicio: new Date(Date.now() - 2e5), fin: new Date(Date.now() - 1e5) });
+  agregar_('Caja', { id: 'C8', fecha_hora: new Date(Date.now() - 6e4), sucursal_id: 'VIT', procedimiento_id: 'P8', tipo: 'CONTEO', monto: 5000, billetes: 5000, monedas: 0, trabajadora_id: IDS.trab, registrado: new Date() });
+  const crmAntes = crmListo_;
+  try {
+    crmListo_ = () => false;
+    assert.equal(pedir('caja_ver', { sucursal_id: 'VIT', desde: hoy, hasta: hoy }, f).aviso, 'El CRM no está conectado');
+    crmListo_ = () => true; global.crmEfectivo_ = () => [];
+    for (const u of [f, d]) {
+      const r = pedir('caja_ver', { sucursal_id: 'VIT', desde: hoy, hasta: hoy }, u);
+      assert.ok(r.ok, r.error); assert.equal(r.aviso, '', 'sin aviso falso');
+    }
+    global.crmEfectivo_ = () => { throw new Error('HTTP 500'); };
+    assert.equal(pedir('caja_ver', { sucursal_id: 'VIT', desde: hoy, hasta: hoy }, f).aviso, 'HTTP 500', 'el error real del CRM se muestra tal cual');
+  } finally { crmListo_ = crmAntes; delete global.crmEfectivo_; }
+});
+
 test('0.22.2: stock: si el correo falla, se reintenta en la revisión siguiente', () => {
   iniciar();
   const antes = [stockCritico_, crmListo_, MailApp.sendEmail, revisarCajaApertura_], teniaMin = 'crmMinimos_' in global, min = global.crmMinimos_;
