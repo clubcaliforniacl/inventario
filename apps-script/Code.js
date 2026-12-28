@@ -919,6 +919,9 @@ function revisarCajaApertura_(suc, hoy, ahora) {
     return x.sucursal_id === suc && fechaTxt_(x.fecha_operacional) === hoy && x.tipo === 'APERTURA' && x.turno === turno && !x.traspaso_de; })[0];
   var hora = iso_(ahora).slice(11, 16);
   if (!p) return { provisorio: true, asunto: 'Apertura ' + nomSuc + ': no se ha hecho', texto: 'Son las ' + hora + ' y la apertura de hoy en ' + nomSuc + ' todavía no se ha comenzado en el inventario, así que el efectivo no se ha contado.' };
+  // Sin conteo de esta apertura no hace falta leer el CRM (se revisa cada 5 minutos mientras está pendiente)
+  if (!tablaUltimas_('Caja', 3000).some(function (x) { return x.procedimiento_id === p.id && x.tipo === 'CONTEO'; }))
+    return { provisorio: true, asunto: 'Apertura ' + nomSuc + ': falta contar el efectivo', texto: 'Son las ' + hora + ' y en la apertura de hoy en ' + nomSuc + ' (' + (nombres_()[p.trabajadora_id] || p.trabajadora_id) + ') todavía no se ha contado el efectivo.' };
   var r = accCajaVer_({ sucursal_id: suc, desde: hoy, hasta: hoy }, usuarioCaja_());
   var c = r.conteos.filter(function (x) { return x.dia === hoy && x.tipo === 'APERTURA' && x.turno === turno; }).pop();
   if (!c) return { provisorio: true, asunto: 'Apertura ' + nomSuc + ': falta contar el efectivo', texto: 'Son las ' + hora + ' y en la apertura de hoy en ' + nomSuc + ' (' + (nombres_()[p.trabajadora_id] || p.trabajadora_id) + ') todavía no se ha contado el efectivo.' };

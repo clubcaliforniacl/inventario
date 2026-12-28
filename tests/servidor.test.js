@@ -305,3 +305,29 @@ test('0.22.2: efectivo: tras avisar que falta la apertura, avisa también si el 
     assert.equal(llamadas, 3, 'con la diferencia avisada ya no se revisa más');
   } finally { [revisarCajaApertura_, crmListo_, tabla_] = antes; }
 });
+
+test('0.22.2: mientras falta el conteo de la apertura no se consulta el CRM; al contarse, sí, y avisa si no cuadra', () => {
+  iniciar();
+  const crmAntes = crmListo_; let llamadasCrm = 0;
+  crmListo_ = () => true; global.crmEfectivo_ = () => { llamadasCrm++; return []; };
+  try {
+    const hoy = fechaOp_(new Date()), ayer = fechaOp_(new Date(Date.now() - 864e5)), sec = secuenciaDia_('VIT', hoy);
+    if (!sec.length) return;
+    const t = (f, h) => new Date(f + 'T' + h + ':00-03:00');
+    PropertiesService.getScriptProperties().setProperty('AVISOS_PARA', JSON.stringify(['felipe@club.cl']));
+    agregar_('Procedimientos', { id: 'Q1', sucursal_id: 'VIT', fecha_operacional: ayer, tipo: 'CIERRE', turno: 'PM', estado: 'COMPLETO', trabajadora_id: IDS.trab, inicio: t(ayer, '21:00'), fin: t(ayer, '21:30') });
+    agregar_('Caja', { id: 'K1', fecha_hora: t(ayer, '21:20'), sucursal_id: 'VIT', procedimiento_id: 'Q1', tipo: 'CONTEO', monto: 50000, billetes: 50000, monedas: 0, trabajadora_id: IDS.trab, registrado: t(ayer, '21:20') });
+    agregar_('Procedimientos', { id: 'Q2', sucursal_id: 'VIT', fecha_operacional: hoy, tipo: 'APERTURA', turno: sec[0][1], estado: 'EN_CURSO', trabajadora_id: IDS.trab, inicio: t(hoy, '09:20') });
+    MailApp.enviados.length = 0;
+    avisosAutomaticos_(t(hoy, '09:31')); avisosAutomaticos_(t(hoy, '09:36')); avisosAutomaticos_(t(hoy, '09:41'));
+    assert.equal(llamadasCrm, 0, 'sin conteo no se consulta el CRM');
+    assert.equal(MailApp.enviados.length, 1); assert.match(MailApp.enviados[0].subject, /falta contar/);
+    agregar_('Caja', { id: 'K2', fecha_hora: t(hoy, '09:45'), sucursal_id: 'VIT', procedimiento_id: 'Q2', tipo: 'CONTEO', monto: 48000, billetes: 48000, monedas: 0, trabajadora_id: IDS.trab, registrado: t(hoy, '09:45') });
+    avisosAutomaticos_(t(hoy, '09:46'));
+    assert.ok(llamadasCrm >= 1);
+    assert.equal(MailApp.enviados.length, 2); assert.match(MailApp.enviados[1].subject, /faltan \$2\.000/);
+    const n = llamadasCrm; avisosAutomaticos_(t(hoy, '09:51'));
+    assert.equal(llamadasCrm, n, 'ya avisado: no se revisa más ese día');
+    assert.equal(MailApp.enviados.length, 2);
+  } finally { crmListo_ = crmAntes; delete global.crmEfectivo_; }
+});
