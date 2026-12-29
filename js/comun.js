@@ -2,7 +2,7 @@
  * Funciones comunes: configuración del equipo, llamadas al servidor, sesión, acceso con PIN y avisos.
  */
 const CC = (() => {
-  const PAG_VER = '0.24.0';  // versión de la página (debe coincidir con ?v= en los .html)
+  const PAG_VER = '0.25.0';  // versión de la página (debe coincidir con ?v= en los .html)
   const CFG_KEY = 'cc_cfg', SES_KEY = 'cc_ses', SES_MIN = 30;
 
   /* ---------- utilidades ---------- */
@@ -150,6 +150,15 @@ const CC = (() => {
     });
   }
 
+  /** 0.25.0: tipo de equipo y un código al azar que lo distingue (no es un dato del teléfono; se guarda solo en este navegador). */
+  function equipo() {
+    const ua = navigator.userAgent;
+    const tipo = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Macintosh/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : 'Otro';
+    let cod = localStorage.getItem('cc_equipo');
+    if (!/^[A-Z0-9]{4}$/.test(cod || '')) { cod = [...crypto.getRandomValues(new Uint8Array(4))].map(n => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[n % 32]).join(''); localStorage.setItem('cc_equipo', cod); }
+    return { tipo, cod, pagina: /panel/.test(location.pathname) ? 'Panel' : /recipientes/.test(location.pathname) ? 'Recipientes' : 'Pesaje' };
+  }
+
   /* ---------- acceso con nombre + PIN ---------- */
   async function requerirSesion(cont, { soloAdmin = false } = {}) {
     if (!cfg()) await pantallaConfig(cont);
@@ -196,7 +205,7 @@ const CC = (() => {
           entrando = true; const msg = $('#pinMsg', cont); msg.style.color = 'var(--mut)'; msg.textContent = 'Entrando…';
           cont.querySelectorAll('.teclado button, .nombres button').forEach(b => { b.disabled = true; });
           try {
-            const r = await llamar('login', { mantener: $('#chkFija', cont).checked }, true, { usuario: elegido.id, pin });
+            const r = await llamar('login', { mantener: $('#chkFija', cont).checked, equipo: equipo() }, true, { usuario: elegido.id, pin });
             // 0.21.0: el PIN no se guarda; solo la llave temporal (si el servidor es anterior, se guarda como antes)
             const ses = Object.assign(r.sesion ? { sesion: r.sesion } : { pin }, { t: Date.now() }, r.usuario);
             cerrarSesion();

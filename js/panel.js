@@ -1254,6 +1254,7 @@ function vHoy(v, x) {
     <details class="hoy-det" id="hoyBajo" ${fsB && fsB.length ? 'open' : ''}><summary>Bajo stock</summary>${bajo}</details>
     ${D.ve_caja ? `<details class="hoy-det" id="hoyCaja"><summary>Efectivo</summary>${A ? `<div class="cuenta"><div><span>Último conteo</span><b>${CC.pesos(A.habia)}</b></div><div><span>Entró después</span><b>${A.entro === null ? '—' : CC.pesos(A.entro)}</b></div><div><span>Retiros después</span><b>${CC.pesos(A.salio)}</b></div><div><span>Debería haber ahora</span><b>${A.deberia === null ? '—' : CC.pesos(A.deberia)}</b></div></div>` : R ? '<p class="mut">Sin conteos.</p>' : '<p class="mut">Leyendo…</p>'}<p style="margin:10px 0 0"><a href="#" data-ir="caja">Abrir Efectivo</a></p></details>` : ''}
     ${D.ve_caja && !D.caja_lectura ? `<details class="hoy-det" id="hoyAvisos"><summary>Avisos por correo</summary><div id="avisosCuerpo"><p class="mut">Leyendo…</p></div></details>` : ''}
+    ${D.ve_caja && !D.caja_lectura ? `<details class="hoy-det" id="hoyIngresos"><summary>Últimos ingresos</summary><div id="ingresosCuerpo"><p class="mut">Leyendo…</p></div></details>` : ''}
     ${Sx ? `<p class="mut" style="margin-top:14px">Respaldo de la planilla: ${Sx.respaldo ? 'último ' + fecha(Sx.respaldo.fecha) + ' (copia «' + esc(Sx.respaldo.copia) + '»)' : 'el primero se hará esta noche a las 03:00'}.</p>` : ''}`;
   $('#hoyAct').onclick = () => { st.caja = null; st.bajo = null; cargar(); };
   v.querySelectorAll('[data-ir]').forEach(a => { a.onclick = e => { e.preventDefault(); irA(a.dataset.ir); }; });
@@ -1263,6 +1264,7 @@ function vHoy(v, x) {
     st.res = { per: 'otro', turno: t.per === 'DIA' ? '' : t.per, mov: false, desde: t.fecha, hasta: t.fecha }; irA('res'); }; });
   conectarAlertas(v, L);
   const dAv = $('#hoyAvisos'); if (dAv) dAv.ontoggle = () => { if (dAv.open) pintarAvisos($('#avisosCuerpo')); };
+  const dIn = $('#hoyIngresos'); if (dIn) dIn.ontoggle = () => { if (dIn.open) pintarIngresos($('#ingresosCuerpo')); };
 }
 
 /* 0.22.0: a quién le llegan los correos de efectivo (9:30) y de stock (agotado o menos de 5 g) */
@@ -1278,6 +1280,20 @@ function pintarAvisos(c) {
     const msg = $('#avMsg', c), boton = (b, fn) => { b.onclick = async () => { b.disabled = true; msg.textContent = 'Un momento…'; try { msg.textContent = await fn(); } catch (e) { msg.textContent = e.message; } finally { b.disabled = false; } }; };
     boton($('#avGuardar', c), async () => { const x = await llamar('avisos_guardar', { para: $('#avPara', c).value }); $('#avProbar', c).disabled = !x.para.length; return x.para.length ? 'Guardado ✔ Le llegará a ' + x.para.join(', ') + '.' : 'Guardado: los avisos quedan apagados.'; });
     boton($('#avProbar', c), async () => { const x = await llamar('avisos_probar', {}); return 'Correo de prueba enviado a ' + x.enviado + (x.enviado === 1 ? ' persona' : ' personas') + ' ✔ Revise la bandeja (y Spam la primera vez).'; });
+  }, e => { c.innerHTML = `<p class="aviso bad">${esc(e.message)}</p>`; });
+}
+
+/* 0.25.0: quién entró con su PIN, cuándo y desde qué equipo */
+function pintarIngresos(c) {
+  llamar('ingresos_ver', {}).then(r => {
+    c.innerHTML = `<p class="mut" style="margin-top:0">Entradas con PIN, la más reciente primero. Si alguien ya tenía la sesión abierta, no aparece. Toque «Poner nombre» para reconocer un equipo.</p>
+      ${r.ingresos.length ? r.ingresos.map(x => `<div class="row" style="justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--line)">
+        <div><b>${esc(x.nombre)}</b>${x.pagina ? ' · ' + esc(x.pagina) : ''}<br><span class="mut">${esc(CC.fecha(x.fecha))} · ${x.cod ? esc(x.equipo || (x.tipo || 'Equipo') + ' sin nombre') + ' (' + esc(x.cod) + ')' : 'equipo no registrado'}</span></div>
+        ${x.cod ? `<button class="sec sm" data-eq="${esc(x.cod)}" data-n="${esc(x.equipo)}">${x.equipo ? 'Cambiar nombre' : 'Poner nombre'}</button>` : ''}</div>`).join('') : '<p class="mut">Todavía no hay entradas.</p>'}`;
+    c.querySelectorAll('[data-eq]').forEach(b => { b.onclick = () => {
+      const w = CC.ventana('Equipo ' + b.dataset.eq, `<label for="eqN">Nombre</label><input id="eqN" maxlength="30" value="${esc(b.dataset.n)}" placeholder="Ej.: iPhone de Felipe"><div class="row"><button id="eqO">Guardar</button><button class="sec" data-cerrar>Cancelar</button></div>`);
+      w.el.querySelector('#eqO').onclick = async e => { e.target.disabled = true; try { await llamar('equipo_nombrar', { cod: b.dataset.eq, nombre: w.el.querySelector('#eqN').value }); w.cerrar(); pintarIngresos(c); } catch (x) { aviso(x.message, 'bad'); e.target.disabled = false; } };
+    }; });
   }, e => { c.innerHTML = `<p class="aviso bad">${esc(e.message)}</p>`; });
 }
 

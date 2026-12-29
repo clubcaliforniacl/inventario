@@ -70,6 +70,27 @@ test('0.24.0: solo Felipe puede mantener la sesión; Salir y cambiar el PIN la a
   assert.equal(pedir('recipientes_listar', {}, c(f2)).codigo, 'SESION', 'cambiar el PIN cierra los demás equipos');
 });
 
+test('0.25.0: últimos ingresos: quién, cuándo y equipo; solo los ve Felipe', () => {
+  iniciar();
+  const P = PropertiesService.getScriptProperties(), H = 36e5;
+  P.deleteProperty('INGRESOS');
+  const t1 = Date.now() - 10 * H, t2 = Date.now() - H;
+  P.setProperty('SES_a', JSON.stringify({ u: IDS.daniel, exp: t1 + 20 * H })); P.setProperty('SES_b', JSON.stringify({ u: IDS.felipe, exp: t2 + 180 * 24 * H }));
+  ingresosIniciales_(); ingresosIniciales_();
+  assert.deepEqual(ingresos_(), [{ t: t1, u: IDS.daniel }, { t: t2, u: IDS.felipe }], 'se deducen de las llaves, una sola vez');
+  const r = pedir('login', { equipo: { tipo: 'iPhone', cod: 'AB12', pagina: 'Panel' } }, { usuario: IDS.daniel, pin: '1111' });
+  assert.ok(r.ok); pedir('login', { equipo: { tipo: '<b>', cod: '"><x' } }, { usuario: IDS.trab, pin: '1111' });
+  const f = entrar(IDS.felipe), d = { usuario: IDS.daniel, sesion: r.sesion };
+  for (const a of ['ingresos_ver', 'equipo_nombrar']) assert.equal(pedir(a, { cod: 'AB12', nombre: 'x' }, d).codigo, 'PERMISO');
+  assert.ok(pedir('equipo_nombrar', { cod: 'AB12', nombre: 'iPhone de Daniel' }, f).ok);
+  const xs = pedir('ingresos_ver', {}, f).ingresos;
+  assert.equal(xs.length, 5); assert.equal(xs[0].nombre, 'Felipe');
+  assert.deepEqual([xs[1].tipo, xs[1].cod], ['', ''], 'lo que no es válido no se guarda');
+  assert.deepEqual([xs[2].nombre, xs[2].tipo, xs[2].cod, xs[2].pagina, xs[2].equipo], ['Daniel', 'iPhone', 'AB12', 'Panel', 'iPhone de Daniel']);
+  for (let i = 0; i < 70; i++) registrarIngreso_(IDS.trab, { tipo: 'Android', cod: 'ZZ99', pagina: 'Recipientes' });
+  assert.equal(ingresos_().length, 60); assert.ok(P.getProperty('INGRESOS').length < 9000, 'cabe en una propiedad');
+});
+
 test('PIN incorrecto: 5 intentos bloquean y queda en auditoría; administración desbloquea', () => {
   iniciar();
   for (let i = 0; i < 5; i++) assert.equal(pedir('login', {}, { usuario: IDS.trab, pin: '9999' }).codigo, 'PIN');

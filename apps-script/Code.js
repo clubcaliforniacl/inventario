@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.24.0';
+var VERSION = '0.25.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -171,6 +171,7 @@ function migrarEsquema_() {
     var actual = sh.getRange(1, 1, 1, Math.max(n, 1)).getValues()[0];
     for (var j = 0; j < cols.length; j++) if (actual[j] !== cols[j] && (j >= n || actual[j] === '')) sh.getRange(1, j + 1).setValue(cols[j]).setFontWeight('bold');
   });
+  try { ingresosIniciales_(); } catch (e) { Logger.log('Ingresos: ' + e.message); }
   PropertiesService.getScriptProperties().setProperty('ESQUEMA_VER', VERSION);
 }
 
@@ -259,6 +260,8 @@ var ACCIONES = {
   avisos_ver: ['ADMIN', accAvisosVer_, 'SIN_BLOQUEO'],   // 0.22.0: solo Felipe (exigirCaja_)
   avisos_guardar: ['ADMIN', accAvisosGuardar_],
   avisos_probar: ['ADMIN', accAvisosProbar_, 'SIN_BLOQUEO'],
+  ingresos_ver: ['ADMIN', accIngresosVer_, 'SIN_BLOQUEO'],   // 0.25.0: solo Felipe (exigirCaja_)
+  equipo_nombrar: ['ADMIN', accEquipoNombrar_],
   caja_anular: ['ADMIN', accCajaAnular_],
   caja_corregir: ['ADMIN', accCajaCorregir_],
   procedimiento_traspasar: ['USUARIO', accProcTraspasar_],
@@ -293,7 +296,7 @@ function manejar_(req) {
     var usuario = null;
     if (def[0] !== 'EQUIPO') {
       usuario = req.sesion ? verificarSesion_(req.usuario, req.sesion) : verificarUsuario_(req.usuario, req.pin);
-      if (req.accion === 'login' && !req.sesion) { var fija = !!(req.datos && req.datos.mantener === true) && SESION_FIJA_USUARIOS.indexOf(usuario.id) >= 0, sn = crearSesion_(usuario.id, usuario.pin_hash, fija); usuario.sesion_fija = fija; usuario.sesion_nueva = sn.token; usuario.sesion_expira = sn.expira; }
+      if (req.accion === 'login' && !req.sesion) { var fija = !!(req.datos && req.datos.mantener === true) && SESION_FIJA_USUARIOS.indexOf(usuario.id) >= 0, sn = crearSesion_(usuario.id, usuario.pin_hash, fija); usuario.sesion_fija = fija; usuario.sesion_nueva = sn.token; usuario.sesion_expira = sn.expira; registrarIngreso_(usuario.id, req.datos && req.datos.equipo); }
       delete usuario.pin_hash;
       if (def[0] === 'ADMIN' && usuario.rol !== 'ADMIN') return { ok: false, error: 'Solo administración puede hacer esto', codigo: 'PERMISO' };
     }
@@ -2071,6 +2074,48 @@ function verificarSesion_(id, token) {
 function cerrarSesiones_(id, salvo) {
   var props = PropertiesService.getScriptProperties(), todas = props.getProperties();
   Object.keys(todas).forEach(function (k) { if (k.indexOf('SES_') === 0 && k !== salvo) { try { if (JSON.parse(todas[k]).u === id) props.deleteProperty(k); } catch (e) { /* nada */ } } });
+}
+/* ---------- 0.25.0: últimos ingresos con PIN (quién, cuándo y desde qué equipo). Los ve solo Felipe. ---------- */
+var INGRESOS_MAX = 60;   // una propiedad guarda hasta 9 KB
+function ingresos_() { try { var x = JSON.parse(PropertiesService.getScriptProperties().getProperty('INGRESOS') || '[]'); return Array.isArray(x) ? x : []; } catch (e) { return []; } }
+/** Al estrenar la versión: las entradas anteriores se deducen de las llaves que siguen vigentes (vencimiento menos duración). */
+function ingresosIniciales_() {
+  conBloqueo_(function () {
+    var props = PropertiesService.getScriptProperties(), todas = props.getProperties(), ahora = Date.now(), xs = [];
+    if (todas.INGRESOS) return;
+    Object.keys(todas).forEach(function (k) {
+      if (k.indexOf('SES_') !== 0) return;
+      try { var s = JSON.parse(todas[k]), dura = s.exp - ahora > SESION_HORAS * 36e5 ? SESION_FIJA_DIAS * 24 : SESION_HORAS; if (s.u && s.exp) xs.push({ t: s.exp - dura * 36e5, u: s.u }); } catch (e) { /* nada */ }
+    });
+    xs.sort(function (a, b) { return a.t - b.t; });
+    props.setProperty('INGRESOS', JSON.stringify(xs.slice(-INGRESOS_MAX)));
+  });
+}
+function registrarIngreso_(id, eq) {
+  try {
+    conBloqueo_(function () {
+      var xs = ingresos_(), x = { t: Date.now(), u: id }; eq = eq || {};
+      if (/^[A-Z0-9]{4}$/.test(String(eq.cod || ''))) x.c = String(eq.cod);
+      if (['iPhone', 'iPad', 'Mac', 'Windows', 'Android', 'Otro'].indexOf(eq.tipo) >= 0) x.e = eq.tipo;
+      if (['Panel', 'Pesaje', 'Recipientes'].indexOf(eq.pagina) >= 0) x.p = eq.pagina;
+      xs.push(x);
+      PropertiesService.getScriptProperties().setProperty('INGRESOS', JSON.stringify(xs.slice(-INGRESOS_MAX)));
+    });
+  } catch (e) { Logger.log('Ingreso: ' + e.message); }   // nunca impide entrar
+}
+function equipos_() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('EQUIPOS') || '{}') || {}; } catch (e) { return {}; } }
+function accIngresosVer_(d, u) {
+  exigirCaja_(u);
+  var eq = equipos_(), nom = {}; tabla_('Trabajadoras').forEach(function (t) { nom[t.id] = t.nombre; });
+  return { ingresos: ingresos_().reverse().map(function (x) { return { fecha: iso_(new Date(x.t)), nombre: nom[x.u] || x.u, tipo: x.e || '', cod: x.c || '', pagina: x.p || '', equipo: (x.c && eq[x.c]) || '' }; }) };
+}
+function accEquipoNombrar_(d, u) {
+  exigirCaja_(u);
+  var cod = String(d.cod || ''), n = String(d.nombre || '').trim().slice(0, 30), eq = equipos_();
+  if (!/^[A-Z0-9]{4}$/.test(cod)) throw error_('Equipo no válido');
+  if (n) eq[cod] = n; else delete eq[cod];
+  PropertiesService.getScriptProperties().setProperty('EQUIPOS', JSON.stringify(eq));
+  return {};
 }
 /** Administración: quita el bloqueo por PIN de una persona. */
 function accDesbloquear_(d, u) {
