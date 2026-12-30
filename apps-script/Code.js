@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.25.0';
+var VERSION = '0.26.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -245,6 +245,7 @@ var ACCIONES = {
   recipientes_listar: ['USUARIO', accRecipientesListar_],
   recipiente_crear: ['ADMIN', function (d, u) { return { recipiente: crearRecipiente_(d, u.id) }; }],
   recipiente_editar: ['ADMIN', accRecipienteEditar_],
+  agotado_dejar: ['ADMIN', accAgotadoDejar_],   // 0.26.0: «Dejar activo» en el aviso de «Se acabó»
   recipientes_cargar: ['ADMIN', accRecipientesCargar_],
   tara_registrar: ['USUARIO', accTaraRegistrar_],
   historial_taras: ['USUARIO', accHistorialTaras_],
@@ -416,6 +417,47 @@ function accRecipienteEditar_(d, u) {
   actualizar_('Recipientes', r._fila, cambios);
   auditar_(u.id, 'RECIPIENTE_EDITAR', d.id + ' antes=' + JSON.stringify(antes) + ' después=' + JSON.stringify(cambios));
   return { recipiente: limpiar_(buscar_('Recipientes', 'id', d.id)) };
+}
+
+/* ---------- 0.26.0: productos marcados «Se acabó», para desactivar su recipiente desde Panel › Movimientos ---------- */
+
+/** Recipientes activos marcados «Se acabó» que siguen en 0. Se quitan solos si vuelve a haber contenido (pesaje, conteo o reposición). */
+function agotados_(suc) {
+  var recs = {}, procs = {}, reemplazados = {}, marca = {}, movs = {};
+  tabla_('Recipientes').forEach(function (r) { if (verdad_(r.activo) && (!suc || r.sucursal_id === suc)) recs[r.id] = r; });
+  var ps = tabla_('Pesajes');
+  if (!ps.some(function (p) { return p.metodo === 'AGOTADO' && recs[p.recipiente_id]; })) return [];
+  tabla_('Procedimientos').forEach(function (p) { procs[p.id] = new Date(p.inicio).getTime(); });
+  ps.forEach(function (p) { if (p.reemplaza_id) reemplazados[p.reemplaza_id] = true; });
+  // Por orden de procedimiento: una corrección se escribe después, pero vale para el suyo
+  var t = function (p) { return procs[p.procedimiento_id] || new Date(p.fecha_hora).getTime(); };
+  ps.filter(function (p) { return recs[p.recipiente_id] && !reemplazados[p.id]; }).sort(function (a, b) { return t(a) - t(b); }).forEach(function (p) {
+    if (Number(p.neto_g) > 0) delete marca[p.recipiente_id];
+    else if (p.metodo === 'AGOTADO' && !marca[p.recipiente_id]) marca[p.recipiente_id] = p;
+  });
+  var vistos = agotadosVistos_(), nom = nombres_();
+  return Object.keys(marca).filter(function (id) {
+    var p = marca[id], s = recs[id].sucursal_id;
+    if (vistos[id] === p.id) return false;
+    movs[s] = movs[s] || reposiciones_(s);
+    return !movs[s].some(function (m) { return m.recipiente_id === id && Number(m.cantidad) > 0 && new Date(m.fecha_hora) > new Date(p.fecha_hora); });
+  }).map(function (id) {
+    var p = marca[id];
+    return { recipiente_id: id, producto: recs[id].producto, sucursal_id: recs[id].sucursal_id, pesaje_id: p.id, fecha: iso_(new Date(p.fecha_hora)), marco: nom[p.trabajadora_id] || p.trabajadora_id };
+  }).sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; });
+}
+
+function agotadosVistos_() { try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('AGOTADOS_VISTOS') || '{}'); } catch (e) { return {}; } }
+
+/** «Dejar activo»: el aviso no vuelve hasta que el producto tenga contenido y se acabe otra vez. */
+function accAgotadoDejar_(d, u) {
+  var p = buscar_('Pesajes', 'id', d.pesaje_id);
+  if (!p || p.metodo !== 'AGOTADO') throw error_('El aviso ya no existe. Actualice el Panel.');
+  exigirSucursal_(u, p.sucursal_id);
+  var v = agotadosVistos_(); v[p.recipiente_id] = p.id;
+  PropertiesService.getScriptProperties().setProperty('AGOTADOS_VISTOS', JSON.stringify(v));
+  auditar_(u.id, 'AGOTADO_DEJAR', p.recipiente_id);
+  return {};
 }
 
 /**
@@ -1351,7 +1393,7 @@ function panelDatos_(d, u) {
     piloto: piloto, rango: r, hoy: fechaOp_(new Date()), config: config_(), procedimientos: procs, pesajes: pes, taras: taras, esperado: esperado,
     recipientes: recipientes, contraste: contraste, comparaciones: comparaciones,
     crm: { instalado: typeof crmLeer_ === 'function', conectado: !!PropertiesService.getScriptProperties().getProperty('CRM_REFRESH_TOKEN') },
-    movimientos: movimientos,
+    movimientos: movimientos, agotados: agotados_(suc),   // 0.26.0
     trabajadoras: tabla_('Trabajadoras').map(publicoUsuario_),
     sucursales: tabla_('Sucursales').map(limpiar_),
     turnos: tabla_('Turnos').map(limpiar_),

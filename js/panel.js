@@ -474,7 +474,7 @@ function vReposiciones(v) {
     { h: 'Registró', v: m => esc(nomT(m.trabajadora_id)), csv: m => nomT(m.trabajadora_id) }, { h: 'Nota', v: m => esc(m.observacion), k: 'observacion' },
     { h: 'Estado', v: m => anul[m.id] ? tag('Anulada: ' + anul[m.id].motivo_anulacion, '') : `<button class="sm sec" data-anular="${esc(m.id)}">${m.tipo === 'CRM_IGNORADO' ? 'Volver a pendientes' : 'Anular'}</button>`,
       csv: m => anul[m.id] ? 'ANULADA: ' + anul[m.id].motivo_anulacion : 'VIGENTE' }];
-  v.innerHTML = barraSub(v, 'Entradas y salidas de stock', '', true) + (D.aprueba_crm && suc ? '<div id="movCrm"></div>' : '') + `
+  v.innerHTML = barraSub(v, 'Entradas y salidas de stock', '', true) + '<div id="movAgo"></div>' + (D.aprueba_crm && suc ? '<div id="movCrm"></div>' : '') + `
     <p class="mut" style="margin-top:0">Registre aquí lo que entra durante el día (llegó mercadería, se rellenó un envase). ${D.aprueba_crm ? '<b>Si ya está en el CRM, no lo escriba aquí:</b> apruébelo arriba. ' : ''}Así el siguiente pesaje o conteo no marca "aumento" y las diferencias descuentan lo repuesto. <b>Productos por unidades:</b> unidades que entraron. <b>Productos que se pesan:</b> gramos de producto agregados al envase.</p>
     ${suc ? `<div class="card" style="display:grid;gap:8px;margin-bottom:14px"><h3 style="margin:0">Nueva reposición · ${esc((sucs.find(s => s.id === suc) || {}).nombre || suc)}</h3>
       <div id="rpFilas" style="display:grid;gap:8px"></div>
@@ -484,7 +484,7 @@ function vReposiciones(v) {
     <h3 style="margin:4px 0 8px">Movimientos del período</h3>` + tabla(cols.filter(c => c.v), rows);
   $('#btnCsv').onclick = () => descargarCSV('reposiciones', cols, rows);
   v.querySelectorAll('[data-anular]').forEach(b => b.onclick = () => anularRepo(b.dataset.anular));
-  pintarMovCrm();
+  pintarAgotados(); pintarMovCrm();
   if (!suc) return;
   const cont = $('#rpFilas');
   const fila = () => {
@@ -520,6 +520,26 @@ function vReposiciones(v) {
     catch (err) { e.target.disabled = false; aviso(err.message, 'bad', 6000); }
   };
 }
+/* ---------- 0.26.0: productos marcados «Se acabó» en el pesaje: desactivar su recipiente o dejarlo ---------- */
+function pintarAgotados() {
+  const z = $('#movAgo'), L = st.D.agotados || []; if (!z || !L.length) return;
+  z.innerHTML = `<div class="card" style="display:grid;gap:10px;margin-bottom:14px"><h3 style="margin:0">Se acabó: ¿desactivar el recipiente? (${L.length})</h3>
+    <p class="mut" style="margin:0"><b>Desactivar:</b> deja de aparecer en los pesajes; su historial se conserva y puede reactivarlo en Recipientes. <b>Dejar activo:</b> si va a llegar más.</p>
+    ${L.map((a, i) => `<div class="difcrm" data-ago="${i}"><div class="row spread"><span><b>${esc(a.producto)}</b> <span class="mut">${esc(a.recipiente_id)}</span></span><span class="mut">${esc(a.marco)} · ${fecha(a.fecha)}</span></div>
+      <div class="row" style="gap:8px"><button data-des>Desactivar</button><button class="sec" data-dejar>Dejar activo</button></div></div>`).join('')}</div>`;
+  z.querySelectorAll('[data-ago]').forEach(d => {
+    const a = L[Number(d.dataset.ago)];
+    const hacer = async (accion, datos, ok) => {
+      z.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      try { await llamar(accion, datos); aviso(ok, 'ok'); await cargar(); }
+      catch (e) { aviso(e.message, 'bad', 6000); pintarAgotados(); }
+    };
+    d.querySelector('[data-des]').onclick = async () => {
+      if (await CC.confirmar(`¿Desactivar ${a.producto}?`, 'Dejará de aparecer en los pesajes. Su historial se conserva y puede reactivarlo en Recipientes.', { si: 'Desactivar', peligro: true })) hacer('recipiente_editar', { id: a.recipiente_id, activo: false }, `${a.producto} desactivado ✔`);
+    };
+    d.querySelector('[data-dejar]').onclick = () => hacer('agotado_dejar', { pesaje_id: a.pesaje_id }, `${a.producto} queda activo ✔`);
+  });
+}
 /* ---------- Entradas y salidas del CRM por aprobar (0.15.0) ---------- */
 const sucPanel = () => { const s = st.D.sucursales.filter(x => x.activa !== false && String(x.activa).toUpperCase() !== 'FALSE'); return st.f.suc || (s.length === 1 ? s[0].id : ''); };
 async function leerMovCrm() {
@@ -532,7 +552,7 @@ async function leerMovCrm() {
   if (st.mov === yo) { marcarTabRep(); pintarMovCrm(); }
 }
 function marcarTabRep() {
-  const b = app.querySelector('[data-t="rep"]'), n = (st.mov && st.mov.lista || []).length;
+  const b = app.querySelector('[data-t="rep"]'), n = (st.mov && st.mov.lista || []).length + (st.D && st.D.agotados || []).length;
   if (b) b.innerHTML = 'Movimientos' + (n ? ` <span class="st warn" style="padding:0 6px;margin:0">${n}</span>` : '');
 }
 const hLocal = iso => { const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };

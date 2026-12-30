@@ -320,6 +320,34 @@ test('0.23.0: «Se acabó» deja el producto en 0, sin alerta, por peso y por un
   assert.equal(ps[0].bruto_g, 110, 'el peso total es el del envase vacío');
 });
 
+test('0.26.0: «Se acabó» avisa para desactivar el recipiente; se quita al desactivar, dejar activo o si vuelve a haber', () => {
+  iniciar();
+  const s = entrar(IDS.trab), f = entrar(IDS.felipe), hoy = fechaOp_(new Date());
+  const crear = p => pedir('recipiente_crear', { producto: p, sucursal_id: 'VIT', medida: 'UNIDADES', categoria: 'Accesorios' }, f).recipiente.id;
+  const [a, b, c, z] = ['Uno', 'Dos', 'Tres', 'Cero contado'].map(crear);
+  const ver = () => { const r = pedir('panel_datos', { desde: hoy, hasta: hoy }, f); assert.ok(r.ok, r.error); return r.agotados.map(x => x.recipiente_id).sort(); };
+  const proc = (id, min) => agregar_('Procedimientos', { id, sucursal_id: 'VIT', fecha_operacional: hoy, tipo: 'APERTURA', turno: 'AM', estado: 'EN_CURSO', trabajadora_id: IDS.trab, inicio: new Date(Date.now() - min * 6e4) });
+  const pesar = (id, p, r, n, metodo, mas) => { const x = pedir('pesajes_guardar', { pesajes: [Object.assign({ id, procedimiento_id: p, recipiente_id: r, bruto_g: n, metodo }, mas)] }, s); assert.ok(x.ok, x.error); };
+  assert.deepEqual(ver(), []);
+  proc('g1', 60);
+  [a, b, c].forEach((r, i) => pesar('g1' + i, 'g1', r, 0, 'AGOTADO')); pesar('g1z', 'g1', z, 0, 'CONTEO');
+  assert.deepEqual(ver(), [a, b, c].sort(), 'solo los marcados «Se acabó»');
+  assert.equal(pedir('agotado_dejar', { pesaje_id: 'g10' }, s).codigo, 'PERMISO');
+  assert.ok(pedir('recipiente_editar', { id: a, activo: false }, f).ok);
+  assert.ok(pedir('agotado_dejar', { pesaje_id: 'g11' }, f).ok);
+  assert.deepEqual(ver(), [c]);
+  proc('g2', 30);
+  pesar('g2b', 'g2', b, 0, 'AGOTADO'); assert.deepEqual(ver(), [c], 'marcado otra vez en 0: no insiste');
+  pesar('g2c', 'g2', c, 5, 'CONTEO'); assert.deepEqual(ver(), [], 'volvió a haber');
+  proc('g3', 10);
+  pesar('g3b', 'g3', b, 4, 'CONTEO'); pesar('g3c', 'g3', c, 0, 'AGOTADO'); assert.deepEqual(ver(), [c]);
+  pesar('g3c2', 'g3', c, 5, 'CONTEO', { reemplaza_id: 'g3c', motivo_correccion: 'Error' }); assert.deepEqual(ver(), [], 'corregido');
+  proc('g4', 5);
+  pesar('g4b', 'g4', b, 0, 'AGOTADO'); assert.deepEqual(ver(), [b], 'se acabó de nuevo: avisa otra vez');
+  const rep = pedir('reposicion_registrar', { sucursal_id: 'VIT', items: [{ id: 'rx', recipiente_id: b, cantidad: 3 }] }, f);
+  assert.ok(rep.ok, rep.error); assert.deepEqual(ver(), [], 'llegó más');
+});
+
 test('0.22.3: si el CRM responde, Efectivo no muestra «El CRM no está conectado»', () => {
   iniciar();
   const f = entrar(IDS.felipe), d = entrar(IDS.daniel), hoy = fechaOp_(new Date());

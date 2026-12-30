@@ -44,6 +44,7 @@ La página y el servidor pueden tener versiones distintas. Cada uno acepta los p
 
 - El PIN solo viaja al entrar. Después, la tablet usa una **llave temporal de 20 horas**, que el servidor guarda de forma que no se puede leer.
 - **Sesión mantenida (0.24.0):** solo el administrador general puede marcar «Mantener mi sesión abierta en este equipo» al entrar. Dura 180 días en ese equipo. «Salir» la anula. Si se pierde un equipo, cambiar el PIN desde otro cierra esa sesión. No marcarla en equipos compartidos.
+- **«Se acabó» (0.26.0):** cada producto marcado «Se acabó» en el pesaje aparece en Panel › Movimientos, con «Desactivar» o «Dejar activo». El aviso se quita solo si vuelve a haber contenido (pesaje, conteo o reposición). Reactivar: Recipientes › Mostrar inactivos.
 - **Últimos ingresos (0.25.0):** el servidor guarda las últimas 60 entradas con PIN (persona, hora, tipo de equipo, código del equipo y página). Las ve solo el administrador general en Panel → Hoy. Abrir una sesión que ya estaba iniciada no cuenta como ingreso.
 - Cambiar el PIN de alguien, o desactivarla, cierra sus sesiones en todos los equipos.
 - **Intentos de PIN fallidos:**
