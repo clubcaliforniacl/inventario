@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.26.0';
+var VERSION = '0.27.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -1494,7 +1494,8 @@ function accExportar_(req) {
 /*
  * La lectura del CRM está en el archivo Contraste.gs (no se publica en GitHub). Ese archivo define:
  *  - crmLeer_(sucursal_id, desde: Date, hasta: Date, {hastaDatos, stockActual}) →
- *      { ventas: [{fecha, producto, cantidad, total}], movimientos: [{fecha, producto, cantidad, tipo}], retiros: [...],
+ *      { ventas: [{fecha, producto, cantidad, total, pedido}], pedidos: [{fecha, salio, producto, cantidad}], pedidosDesde: Date,   (0.27.0: pedidos online)
+ *        movimientos: [{fecha, producto, cantidad, tipo}], retiros: [...],
  *        posteriores: ventas y movimientos después de "hasta", stock: {nombre: cantidad} (stock actual) o null, stock_hora }
  *  - crmStockSucursal_(sucursal_id) → {nombre: cantidad}  (stock actual de la sucursal)
  *  - crmProductos_() → ['nombre', …]  (productos visibles del CRM)
@@ -1504,7 +1505,8 @@ function accExportar_(req) {
 /** Nombre normalizado para comparar: minúsculas, sin tildes, sin espacios repetidos. */
 function normNombre_(s) {
   // 0.20.1: "Producto (regalo)" es el mismo producto entregado gratis: también sale del stock y cuenta como salida
-  return String(s || '').replace(/\s*\(\s*regalos?\s*\)\s*$/i, '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ]+/g, ' ').trim();
+  // 0.27.0: "Producto (-$8.500)" y "Producto (-100%)" son el mismo producto vendido con descuento
+  return String(s || '').replace(/(?:\s*\(\s*(?:regalos?|[-\u2212]\s*\$?\s*[\d.,]+\s*%?)\s*\))+\s*$/i, '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ]+/g, ' ').trim();
 }
 
 /** Parecido entre dos nombres (0 a 1), para sugerir a qué producto corresponde un nombre del CRM. */
@@ -1577,10 +1579,39 @@ function inventarioDia_(datos, turno) {
 function ventasTarde_(ventas, k, pesaje, lim, falta, tol) {
   var t = 0;
   if (!lim || !(falta > tol)) return 0;
-  ventas.filter(function (x) { var f = new Date(x.fecha); return normNombre_(x.producto) === k && f > pesaje && f <= lim; })
+  // 0.27.0: un pedido online creado después del pesaje no pudo salir antes de él
+  ventas.filter(function (x) { var f = new Date(x.fecha); return !x.pedido && normNombre_(x.producto) === k && f > pesaje && f <= lim; })
     .sort(function (x, y) { return new Date(x.fecha) - new Date(y.fecha); })
     .forEach(function (x) { var r = falta - t, q = Number(x.cantidad); if (q > 0 && r > tol && Math.abs(r - q) < r) t += q; });
   return Math.round(t * 100) / 100;
+}
+
+/**
+ * 0.27.0: pedidos online. El CRM los descuenta al confirmarlos, pero el producto puede seguir en el frasco hasta que se despachan.
+ * tomarPedidos_ busca los pedidos que explican COMPLETA una diferencia "falta" (dentro de la tolerancia). Si solo explican una parte,
+ * no descuenta nada: un pedido no debe achicar un faltante real.
+ */
+function tomarPedidos_(pedidos, falta, tol) {
+  if (!(falta > tol)) return 0;
+  var xs = pedidos.map(function (x) { return Number(x.cantidad) || 0; }).filter(function (q) { return q > 0 && q <= falta + tol; }).slice(-10), mejor = 0, error = Infinity;
+  for (var m = 1; m < (1 << xs.length); m++) {
+    var t = 0;
+    for (var i = 0; i < xs.length; i++) if (m & (1 << i)) t += xs[i];
+    if (Math.abs(falta - t) < error) { error = Math.abs(falta - t); mejor = t; }
+  }
+  return error <= tol + 1e-6 ? Math.round(mejor * 100) / 100 : 0;
+}
+/** Pedidos de un producto ya descontados en el CRM a la hora t y que todavía no figuraban despachados. */
+function pedidosSinSalir_(crm, k, t) {
+  return (crm.pedidos || []).filter(function (x) { return normNombre_(x.producto) === k && new Date(x.fecha) <= t && (!x.salio || new Date(x.salio) > t); });
+}
+/** Cuánto sumar a lo vendido entre los pesajes a y b: negativo = pedidos que seguían en el frasco en b; positivo = anteriores a "a" que salieron después. */
+function ajustePedidos_(crm, k, a, b, dif, tol) {
+  if (!crm.pedidos || !crm.pedidos.length) return 0;
+  var regla = crm.pedidosDesde ? new Date(crm.pedidosDesde) : new Date(0);
+  if (dif < -tol) return -tomarPedidos_(pedidosSinSalir_(crm, k, b).filter(function (x) { var f = new Date(x.fecha); return f > a && f >= regla; }), -dif, tol);
+  if (dif > tol && a >= regla) return tomarPedidos_(pedidosSinSalir_(crm, k, a), dif, tol);
+  return 0;
 }
 
 /**
@@ -1622,6 +1653,8 @@ function contrasteArmar_(inv, crm, cfg, sinProducto, foto) {
     var lim = completos.reduce(function (m, it) { return it.fin.lim > m ? it.fin.lim : m; }, b);
     var tarde = ventasTarde_(crm.ventas, k, b, lim, f.diferencia, tol);
     if (tarde) { f.venta_tarde = tarde; f.vendido_crm = r2(f.vendido_crm + tarde); f.diferencia = r2(f.diferencia - tarde); }
+    var ped = ajustePedidos_(crm, k, a, b, f.diferencia, tol);   // 0.27.0
+    if (ped) { f.vendido_crm = r2(f.vendido_crm + ped); f.diferencia = r2(f.diferencia - ped); }
     f.estado = Math.abs(f.diferencia) <= tol ? 'OK' : 'REVISAR';
     f.merma_pct = f.vendido_crm > 0 ? r2(100 * f.diferencia / f.vendido_crm) : '';
     // Merma en pesos: precio promedio del producto (sale_items.price es el total de la línea) en lo vendido del período, o del día leído
@@ -1640,7 +1673,8 @@ function contrasteArmar_(inv, crm, cfg, sinProducto, foto) {
             .reduce(function (s, m) { var t = String(m.tipo || '').toLowerCase(); return t === 'retiro' ? s + Number(m.cantidad) : t === 'ingreso' ? s - Number(m.cantidad) : s; }, v);
         };
         var est = foto.t >= b ? Number(foto.stock[k]) + neto(b, foto.t) : Number(foto.stock[k]) - neto(foto.t, b);
-        f.stock_crm = r2(est - tarde); f.dif_stock = r2(f.fin - f.stock_crm);
+        est = r2(est - tarde);
+        f.stock_crm = r2(est + tomarPedidos_(pedidosSinSalir_(crm, k, b), r2(f.fin - est), tol)); f.dif_stock = r2(f.fin - f.stock_crm);
         f.stock_estado = Math.abs(f.dif_stock) <= tol ? 'OK' : 'REVISAR';
       }
       f.stock_origen = foto.origen; f.stock_hora = foto.t;
@@ -1888,7 +1922,8 @@ function accVentasTurno_(d, u) {
       var tol = un ? 0 : Number(cfg.contraste_tol_g), fis = its.reduce(function (s, it) { return s + it.fin.v; }, 0);
       var falta = r2(espera(hf) - fis);
       f.registrado = r2(fis);
-      f.dif = r2(ventasTarde_(crm.ventas, k, hf, lim, falta, tol) - falta);
+      falta = r2(falta - ventasTarde_(crm.ventas, k, hf, lim, falta, tol));
+      f.dif = r2(ajustePedidos_(crm, k, a, hf, falta, tol) - falta);
       f.cuadra = Math.abs(f.dif) <= tol;
     }
     return f;
@@ -1935,6 +1970,7 @@ function compararProc_(proc) {
     // Venta registrada después del pesaje: manda la cuenta de ventas del turno; si no hay apertura, la del stock
     var v = ventas[k], tarde = v ? Number(v.venta_tarde) || 0 : ventasTarde_(crm.ventas, k, gr.h, gr.lim, r2(f.stock_crm - f.fisico), tol);
     if (tarde) { f.venta_tarde = tarde; f.stock_crm = r2(f.stock_crm - tarde); }
+    f.stock_crm = r2(f.stock_crm + tomarPedidos_(pedidosSinSalir_(crm, k, gr.h), r2(f.fisico - f.stock_crm), tol));   // 0.27.0: pedidos aún en el frasco
     f.dif_stock = r2(f.fisico - f.stock_crm);
     f.stock_estado = Math.abs(f.dif_stock) <= tol ? 'OK' : 'REVISAR';
     if (v) { f.salida = v.salida; f.vendido_crm = v.vendido_crm; f.retiros_crm = v.retiros_crm; f.diferencia = v.diferencia; f.venta_estado = v.estado; }

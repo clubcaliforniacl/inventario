@@ -431,3 +431,39 @@ test('0.22.2: mientras falta el conteo de la apertura no se consulta el CRM; al 
     assert.equal(MailApp.enviados.length, 2);
   } finally { crmListo_ = crmAntes; delete global.crmEfectivo_; }
 });
+
+/* ---------- 0.27.0: pedidos online y ventas con descuento en la comparación ---------- */
+test('0.27.0: el nombre con descuento es el mismo producto; otros paréntesis no se tocan', () => {
+  ['Pagoda Haze (-$8.500)', 'Pagoda Haze (-100%)', 'Pagoda Haze (regalo)', 'Pagoda Haze (-$8.500) (regalo)'].forEach(n => assert.equal(normNombre_(n), 'pagoda haze', n));
+  assert.equal(normNombre_('Microdosis Booster 10 cápsulas (350mg)'), 'microdosis booster 10 capsulas 350mg');
+  assert.equal(normNombre_('Cartridge MAD Labs (BHO)'), 'cartridge mad labs bho');
+  assert.notEqual(normNombre_('Cuota de membresía (socio nuevo)'), normNombre_('Cuota de membresía (precio lista)'));
+});
+
+test('0.27.0: pedidos online: despachado, aún en el frasco, salido después; un faltante real sigue apareciendo', () => {
+  const T = h => new Date('2027-01-05T' + h + ':00-03:00');
+  const fila = (ini, fin, ped, mas = {}) => {
+    const p = ped.map(x => ({ fecha: T(x[0]), salio: x[1] && T(x[1]), producto: 'Cepa', cantidad: x[2], total: 1000 * x[2], pedido: true }));
+    const crm = { ventas: (mas.ventas || []).map(x => ({ fecha: T(x[0]), producto: 'Cepa', cantidad: x[1], total: 1 })).concat(p.filter(x => x.fecha > T('09:00'))), pedidos: p, pedidosDesde: T('00:00'), retiros: [], movimientos: [] };
+    const inv = { items: [{ rec: { id: 'V', producto: 'Cepa', unidad: mas.u || 'g', activo: true }, ini: { v: ini, h: T('09:00') }, fin: { v: fin, h: T('15:00'), lim: T('15:30') }, repo: 0 }], desde: T('09:00'), hasta: T('15:00') };
+    return contrasteArmar_(inv, crm, { contraste_tol_g: 2 }, false, mas.stock === undefined ? null : { stock: { cepa: mas.stock }, t: T('15:00'), origen: 'CIERRE' })[0];
+  };
+  let f = fila(50, 45.8, [['11:00', '12:00', 4]]);
+  assert.equal(f.estado, 'OK'); assert.equal(f.vendido_crm, 4);
+  f = fila(50, 49.9, [['14:50', null, 4]], { stock: 46 });
+  assert.equal(f.estado, 'OK', 'separado en el CRM, todavía en el frasco'); assert.equal(f.vendido_crm, 0); assert.equal(f.stock_estado, 'OK');
+  f = fila(50, 46, [['08:30', '10:00', 4]]);
+  assert.equal(f.estado, 'OK', 'pedido de antes de la apertura que salió después'); assert.equal(f.vendido_crm, 4);
+  f = fila(50, 40, [['11:00', '12:00', 4]]);
+  assert.equal(f.estado, 'REVISAR'); assert.equal(f.diferencia, 6);
+  f = fila(50, 40, [['08:30', '08:45', 10]]);
+  assert.equal(f.diferencia, 10, 'un pedido que ya había salido no tapa un faltante');
+  f = fila(50, 47, [['08:30', '10:00', 10]]);
+  assert.equal(f.diferencia, 3, 'un pedido más grande que lo que falta no lo tapa');
+  f = fila(100, 28, [['08:30', '10:00', 15]]);
+  assert.equal(f.diferencia, 72, 'un pedido que explica solo una parte no achica el faltante');
+  f = fila(50, 46, [['15:10', '15:20', 4]]);
+  assert.equal(f.diferencia, 4, 'un pedido creado después del pesaje no explica lo que ya faltaba');
+  f = fila(50, 46, [], { ventas: [['15:10', 4]] });
+  assert.equal(f.venta_tarde, 4, 'la venta registrada tarde sigue igual');
+});

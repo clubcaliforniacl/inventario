@@ -78,3 +78,4 @@ La página y el servidor pueden tener versiones distintas. Cada uno acepta los p
 - **A quién:** lo elige solo el dueño del efectivo en *Panel › Hoy › Avisos por correo* (hasta 5 correos), con botón de prueba.
 - **Permiso de Google:** la primera vez hay que abrir el editor de Apps Script, elegir la función `autorizarAvisos` y tocar *Ejecutar*. Google pide el permiso para enviar correos. Sin eso no sale ningún correo.
 - Auditoría anota cada aviso enviado, sin montos.
+- **Comparación con el CRM (0.27.0):** lo vendido incluye los pedidos online confirmados, despachados o entregados (no los pendientes ni anulados) y las ventas con descuento («Producto (-$8.500)», «Producto (-100%)»). Un pedido ya descontado en el CRM que sigue en el frasco no se marca como diferencia. Rige desde la fecha que fija el módulo privado; lo anterior no se recalcula.
