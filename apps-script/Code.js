@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.27.0';
+var VERSION = '0.28.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -245,6 +245,7 @@ var ACCIONES = {
   recipientes_listar: ['USUARIO', accRecipientesListar_],
   recipiente_crear: ['ADMIN', function (d, u) { return { recipiente: crearRecipiente_(d, u.id) }; }],
   recipiente_editar: ['ADMIN', accRecipienteEditar_],
+  recipientes_desactivar: ['ADMIN', accRecipientesDesactivar_],   // 0.28.0: varios a la vez desde el aviso de «Se acabó»
   agotado_dejar: ['ADMIN', accAgotadoDejar_],   // 0.26.0: «Dejar activo» en el aviso de «Se acabó»
   recipientes_cargar: ['ADMIN', accRecipientesCargar_],
   tara_registrar: ['USUARIO', accTaraRegistrar_],
@@ -417,6 +418,25 @@ function accRecipienteEditar_(d, u) {
   actualizar_('Recipientes', r._fila, cambios);
   auditar_(u.id, 'RECIPIENTE_EDITAR', d.id + ' antes=' + JSON.stringify(antes) + ' después=' + JSON.stringify(cambios));
   return { recipiente: limpiar_(buscar_('Recipientes', 'id', d.id)) };
+}
+
+/** 0.28.0: desactiva varios recipientes. Primero revisa todos: si uno no se puede, no cambia ninguno. */
+function accRecipientesDesactivar_(d, u) {
+  var ids = (Array.isArray(d.ids) ? d.ids : []).map(String).filter(function (id, i, xs) { return id && xs.indexOf(id) === i; });
+  if (!ids.length) throw error_('Elija al menos un recipiente');
+  if (ids.length > 100) throw error_('Son demasiados recipientes de una vez (máximo 100)');
+  var por = {};
+  tabla_('Recipientes').forEach(function (r) { por[r.id] = r; });
+  ids.forEach(function (id) {
+    if (!por[id]) throw error_('Recipiente no existe: ' + id);
+    exigirSucursal_(u, por[id].sucursal_id);
+  });
+  var cambian = ids.filter(function (id) { return verdad_(por[id].activo); });   // los que ya estaban inactivos se saltan (doble toque)
+  cambian.forEach(function (id) {
+    actualizar_('Recipientes', por[id]._fila, { activo: false });
+    auditar_(u.id, 'RECIPIENTE_EDITAR', id + ' antes=' + JSON.stringify({ activo: por[id].activo }) + ' después=' + JSON.stringify({ activo: false }));
+  });
+  return { desactivados: cambian.length };
 }
 
 /* ---------- 0.26.0: productos marcados «Se acabó», para desactivar su recipiente desde Panel › Movimientos ---------- */

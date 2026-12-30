@@ -525,15 +525,30 @@ function pintarAgotados() {
   const z = $('#movAgo'), L = st.D.agotados || []; if (!z || !L.length) return;
   z.innerHTML = `<div class="card" style="display:grid;gap:10px;margin-bottom:14px"><h3 style="margin:0">Se acabó: ¿desactivar el recipiente? (${L.length})</h3>
     <p class="mut" style="margin:0"><b>Desactivar:</b> deja de aparecer en los pesajes; su historial se conserva y puede reactivarlo en Recipientes. <b>Dejar activo:</b> si va a llegar más.</p>
-    ${L.map((a, i) => `<div class="difcrm" data-ago="${i}"><div class="row spread"><span><b>${esc(a.producto)}</b> <span class="mut">${esc(a.recipiente_id)}</span></span><span class="mut">${esc(a.marco)} · ${fecha(a.fecha)}</span></div>
+    ${L.length > 1 ? `<div class="row spread agosel"><label class="marca"><input type="checkbox" id="agoTodos"> Seleccionar todos</label><button id="agoVarios" disabled>Desactivar seleccionados</button></div>` : ''}
+    ${L.map((a, i) => `<div class="difcrm" data-ago="${i}"><div class="row spread">${L.length > 1 ? '<label class="marca"><input type="checkbox" data-sel>' : '<span>'}<span><b>${esc(a.producto)}</b> <span class="mut">${esc(a.recipiente_id)}</span></span>${L.length > 1 ? '</label>' : '</span>'}<span class="mut">${esc(a.marco)} · ${fecha(a.fecha)}</span></div>
       <div class="row" style="gap:8px"><button data-des>Desactivar</button><button class="sec" data-dejar>Dejar activo</button></div></div>`).join('')}</div>`;
+  const hacer = async (accion, datos, ok) => {
+    z.querySelectorAll('button,input').forEach(b => { b.disabled = true; });
+    try { await llamar(accion, datos); aviso(ok, 'ok'); await cargar(); }
+    catch (e) { aviso(e.message, 'bad', 6000); pintarAgotados(); }
+  };
+  // 0.28.0: desactivar varios con una selección
+  const varios = $('#agoVarios'), todos = $('#agoTodos'), casillas = [...z.querySelectorAll('[data-sel]')];
+  if (varios) {
+    const elegidos = () => L.filter((a, i) => casillas[i].checked);
+    const contar = () => { const n = elegidos().length; varios.disabled = !n; varios.textContent = 'Desactivar seleccionados' + (n ? ` (${n})` : ''); todos.checked = n === L.length; todos.indeterminate = n > 0 && n < L.length; };
+    casillas.forEach(c => { c.onchange = contar; });
+    todos.onchange = () => { casillas.forEach(c => { c.checked = todos.checked; }); contar(); };
+    varios.onclick = async () => {
+      const xs = elegidos(), n = xs.length; if (!n) return;
+      if (await CC.confirmar(n === 1 ? `¿Desactivar ${xs[0].producto}?` : `¿Desactivar estos ${n} recipientes?`, `${n === 1 ? '' : xs.map(a => a.producto).join(' · ') + '. '}${n === 1 ? 'Dejará' : 'Dejarán'} de aparecer en los pesajes. Su historial se conserva y puede ${n === 1 ? 'reactivarlo' : 'reactivarlos'} en Recipientes.`, { si: 'Desactivar', peligro: true }))
+        hacer('recipientes_desactivar', { ids: xs.map(a => a.recipiente_id) }, n === 1 ? `${xs[0].producto} desactivado ✔` : `${n} recipientes desactivados ✔`);
+    };
+    contar();
+  }
   z.querySelectorAll('[data-ago]').forEach(d => {
     const a = L[Number(d.dataset.ago)];
-    const hacer = async (accion, datos, ok) => {
-      z.querySelectorAll('button').forEach(b => { b.disabled = true; });
-      try { await llamar(accion, datos); aviso(ok, 'ok'); await cargar(); }
-      catch (e) { aviso(e.message, 'bad', 6000); pintarAgotados(); }
-    };
     d.querySelector('[data-des]').onclick = async () => {
       if (await CC.confirmar(`¿Desactivar ${a.producto}?`, 'Dejará de aparecer en los pesajes. Su historial se conserva y puede reactivarlo en Recipientes.', { si: 'Desactivar', peligro: true })) hacer('recipiente_editar', { id: a.recipiente_id, activo: false }, `${a.producto} desactivado ✔`);
     };

@@ -467,3 +467,19 @@ test('0.27.0: pedidos online: despachado, aún en el frasco, salido después; un
   f = fila(50, 46, [], { ventas: [['15:10', 4]] });
   assert.equal(f.venta_tarde, 4, 'la venta registrada tarde sigue igual');
 });
+
+test('0.28.0: desactivar varios recipientes a la vez: solo administración, todos o ninguno, sin repetir', () => {
+  iniciar();
+  const s = entrar(IDS.trab), f = entrar(IDS.felipe);
+  const ids = ['Uno', 'Dos', 'Tres'].map(p => pedir('recipiente_crear', { producto: p, sucursal_id: 'VIT', medida: 'UNIDADES', categoria: 'Accesorios' }, f).recipiente.id);
+  const activos = () => tabla_('Recipientes').filter(r => ids.includes(r.id) && verdad_(r.activo)).map(r => r.id);
+  assert.equal(pedir('recipientes_desactivar', { ids }, s).codigo, 'PERMISO');
+  assert.equal(pedir('recipientes_desactivar', { ids: [] }, f).ok, false);
+  assert.equal(pedir('recipientes_desactivar', { ids: [ids[0], 'NO-EXISTE'] }, f).ok, false);
+  assert.deepEqual(activos(), ids, 'si uno falla no cambia ninguno');
+  const r = pedir('recipientes_desactivar', { ids: [ids[0], ids[1], ids[0]] }, f);
+  assert.ok(r.ok, r.error); assert.equal(r.desactivados, 2);
+  assert.deepEqual(activos(), [ids[2]]);
+  assert.equal(pedir('recipientes_desactivar', { ids: [ids[0]] }, f).desactivados, 0, 'doble toque');
+  assert.equal(tabla_('Auditoria').filter(a => a.accion === 'RECIPIENTE_EDITAR' && ids.some(i => String(a.detalle).startsWith(i))).length, 2);
+});
