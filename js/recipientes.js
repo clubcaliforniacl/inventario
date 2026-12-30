@@ -21,6 +21,7 @@ async function iniciar() {
   if (!CC.catalogo) CC.catalogo = await llamar('catalogo', {}, false);
   $('#usuario').textContent = st.user.nombre + (st.user.rol === 'ADMIN' && st.user.nombre !== 'Administración' ? ' · Administración' : '');
   ['#btnPin', '#btnSalir'].forEach(s => $(s).classList.remove('hidden'));
+  $('#irPanel').classList.toggle('hidden', !esAdmin());   // 0.28.1: volver al Panel (solo administración)
   st.sucursal = st.sucursal || st.user.sucursales[0];
   render();
   await cargar();
