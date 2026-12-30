@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.28.0';
+var VERSION = '0.29.0';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -360,6 +360,9 @@ function crearRecipiente_(d, usuarioId) {
   var existentes = tabla_('Recipientes').filter(function (r) { return r.sucursal_id === d.sucursal_id; });
   var dup = existentes.filter(function (r) { return verdad_(r.activo) && String(r.producto).trim().toLowerCase() === producto.toLowerCase(); })[0];
   if (dup) throw error_('Ya existe un recipiente activo "' + producto + '" en esta sucursal (' + dup.id + '). Use otro nombre, ej: "' + producto + ' 2".');
+  // 0.29.0: si ya existe pero está inactivo, se reactiva ese (conserva código, tara e historial) en vez de crear otro
+  var ina = existentes.filter(function (r) { return !verdad_(r.activo) && normNombre_(r.producto) === normNombre_(producto); })[0];
+  if (ina) throw error_('"' + ina.producto + '" ya existe y está inactivo (' + ina.id + '). Reactívelo en Recipientes › Mostrar inactivos, en vez de crear otro.');
   var max = existentes.reduce(function (m, r) { var n = parseInt(String(r.id).split('-')[1], 10); return n > m ? n : m; }, 0);
   var id = d.sucursal_id + '-' + ('00' + (max + 1)).slice(-3);
   var ahora = new Date();
@@ -437,6 +440,19 @@ function accRecipientesDesactivar_(d, u) {
     auditar_(u.id, 'RECIPIENTE_EDITAR', id + ' antes=' + JSON.stringify({ activo: por[id].activo }) + ' después=' + JSON.stringify({ activo: false }));
   });
   return { desactivados: cambian.length };
+}
+
+/** 0.29.0: reactiva los recipientes inactivos que recibieron una entrada de stock. Devuelve sus nombres. */
+function reactivarRecipientes_(ids, quien) {
+  var hechos = [];
+  ids.filter(function (id, i, xs) { return id && xs.indexOf(id) === i; }).forEach(function (id) {
+    var r = buscar_('Recipientes', 'id', id);
+    if (!r || verdad_(r.activo)) return;
+    actualizar_('Recipientes', r._fila, { activo: true });
+    auditar_(quien, 'RECIPIENTE_EDITAR', id + ' antes=' + JSON.stringify({ activo: r.activo }) + ' después=' + JSON.stringify({ activo: true }) + ' · entrada de stock');
+    hechos.push(r.producto);
+  });
+  return hechos;
 }
 
 /* ---------- 0.26.0: productos marcados «Se acabó», para desactivar su recipiente desde Panel › Movimientos ---------- */
@@ -1129,21 +1145,23 @@ function accCrmMovimientos_(d, u) {
  * Pendientes con su producto del inventario y sus dudas:
  *  - duplicado: ya hay una reposición igual escrita a mano.
  *  - correccion: coincide con la diferencia de stock del último inventario anterior (se ajustó el número, no se movió producto).
+ *  - inactivo: solo coincide con un recipiente desactivado (0.29.0). Al aprobar una entrada se reactiva; una salida se anota y sigue inactivo.
  *  - claro: un solo producto posible, misma unidad y sin dudas. Solo estos se aprueban solos.
  */
 function movCrmRevisados_(suc) {
   var d = { sucursal_id: suc }, comps = tablaUltimas_('ComparacionCRM', 3000).filter(function (c) { return c.sucursal_id === suc && c.dif_stock !== '' && Number(c.dif_stock) !== 0; });
-  var recs = tabla_('Recipientes').filter(function (r) { return r.sucursal_id === d.sucursal_id && verdad_(r.activo); });
+  var recs = tabla_('Recipientes').filter(function (r) { return r.sucursal_id === d.sucursal_id; });
   var manuales = reposiciones_(d.sucursal_id).filter(function (m) { return m.tipo === 'REPOSICION' && !m.crm_id; });
   return movCrmPendientes_(d.sucursal_id).map(function (m) {
-    var k = normNombre_(m.producto), rs = recs.filter(function (r) { return clavesCrm_(r).indexOf(k) >= 0; }), ids = rs.map(function (r) { return r.id; });
+    var k = normNombre_(m.producto), coinc = recs.filter(function (r) { return clavesCrm_(r).indexOf(k) >= 0; }), act = coinc.filter(function (r) { return verdad_(r.activo); });
+    var inactivo = !act.length && coinc.length > 0, rs = inactivo ? coinc : act, ids = rs.map(function (r) { return r.id; });
     var dup = m.tipo === 'ingreso' && manuales.filter(function (x) { return ids.indexOf(x.recipiente_id) >= 0 && Number(x.cantidad) === m.cantidad && Math.abs(new Date(x.fecha_hora) - new Date(m.fecha)) < 2 * 864e5; })[0];
     var un = /^u/i.test(m.unidad), con = m.tipo === 'ingreso' ? m.cantidad : -m.cantidad, t = new Date(m.fecha);
     var prev = comps.filter(function (c) { return normNombre_(c.nombre_crm) === k && new Date(c.hora) < t && t - new Date(c.hora) < 3 * 864e5; })
       .sort(function (x, y) { return new Date(x.hora) - new Date(y.hora); }).pop();
     var corr = !!prev && Math.abs(Number(prev.dif_stock) - con) <= (un ? 0 : 1);
     return { id: m.id, fecha: iso_(t), tipo: m.tipo, producto: m.producto, cantidad: m.cantidad, unidad: un ? 'u' : 'g', nota: m.nota, recipientes: ids,
-      duplicado: dup ? iso_(new Date(dup.fecha_hora)) : '', correccion: corr, claro: rs.length === 1 && esUnidades_(rs[0]) === un && !dup && !corr };
+      duplicado: dup ? iso_(new Date(dup.fecha_hora)) : '', correccion: corr, inactivo: inactivo, claro: rs.length === 1 && !(inactivo && m.tipo === 'retiro') && esUnidades_(rs[0]) === un && !dup && !corr };
   });
 }
 /**
@@ -1196,7 +1214,7 @@ function resolverMovCrm_(suc, items, quien) {
         observacion: m.producto + ' ' + (m.tipo === 'ingreso' ? '+' : '−') + m.cantidad + ' · ' + String(it.motivo).trim() }));
     }
     var r = recs[it.recipiente_id];
-    if (!r || r.sucursal_id !== d.sucursal_id || !verdad_(r.activo)) return errores.push(m.producto + ': elija el producto del inventario');
+    if (!r || r.sucursal_id !== d.sucursal_id) return errores.push(m.producto + ': elija el producto del inventario');
     var un = esUnidades_(r);
     if (un !== /^u/i.test(m.unidad)) return errores.push(m.producto + ': en el CRM está en ' + (un ? 'gramos' : 'unidades') + ' y en el inventario en ' + (un ? 'unidades' : 'gramos'));
     if (!(m.cantidad > 0) || (un && Math.round(m.cantidad) !== m.cantidad)) return errores.push(m.producto + ': cantidad inválida (' + m.cantidad + ')');
@@ -1207,7 +1225,7 @@ function resolverMovCrm_(suc, items, quien) {
     filas.push(Object.assign(f, { fecha_hora: t, recipiente_id: r.id, tipo: m.tipo === 'ingreso' ? 'REPOSICION' : 'SALIDA', cantidad: m.tipo === 'ingreso' ? c : -c, unidad: un ? 'u' : 'g', observacion: m.nota }));
   });
   if (errores.length) throw error_(errores.join(' · '));
-  var n = 0;
+  var n = 0, reactivados = [];
   conBloqueo_(function () {   // 0.21.0: bloqueo único (no se suelta el de la acción si ya estaba tomado)
     var res = movCrmResueltos_(d.sucursal_id);   // dentro del bloqueo: dos toques seguidos no lo registran dos veces
     filas = filas.filter(function (f) { if (res[f.crm_id]) return false; res[f.crm_id] = f; return true; });
@@ -1215,13 +1233,14 @@ function resolverMovCrm_(suc, items, quien) {
     filas.forEach(function (f) { n++; dias[fechaOp_(new Date(f.fecha_hora))] = true; });
     if (n) auditar_(u.id, 'MOV_CRM', d.sucursal_id + ' · ' + filas.map(function (f) { return f.tipo + ' ' + (f.recipiente_id || f.observacion) + ' ' + f.cantidad; }).join(', ').slice(0, 400));
     recordarNombres_(filas, nombres, u.id);
+    reactivados = reactivarRecipientes_(filas.filter(function (f) { return f.tipo === 'REPOSICION'; }).map(function (f) { return f.recipiente_id; }), u.id);   // 0.29.0
   });
   // Ventas CRM de días anteriores ya estaba calculado: se rehace con lo aprobado
   var hoy = fechaOp_(ahora), rehechos = [];
   Object.keys(dias).filter(function (f) { return f < hoy; }).sort().slice(-3).forEach(function (f) {
     try { contrasteEjecutar_(f, d.sucursal_id, u.id); rehechos.push(f); } catch (e) { Logger.log('Recalcular ' + f + ': ' + e.message); }
   });
-  return { registrados: n, recalculados: rehechos };
+  return { registrados: n, recalculados: rehechos, reactivados: reactivados };
 }
 
 /** 0.18.0: si se aprobó con un producto elegido a mano, ese nombre del CRM queda asociado y la próxima vez se reconoce solo. */
@@ -1269,7 +1288,7 @@ function accReposicionRegistrar_(d, u) {
   var errores = [];
   items.forEach(function (it, i) {
     var r = recs[it.recipiente_id], c = Number(it.cantidad);
-    if (!r || r.sucursal_id !== d.sucursal_id || !verdad_(r.activo)) return errores.push('Fila ' + (i + 1) + ': producto no válido');
+    if (!r || r.sucursal_id !== d.sucursal_id) return errores.push('Fila ' + (i + 1) + ': producto no válido');
     var un = esUnidades_(r);
     if (METODOS_REPO[it.metodo]) {
       if (un) return errores.push(r.producto + ': se cuenta por unidades, no con balanza');
@@ -1293,7 +1312,8 @@ function accReposicionRegistrar_(d, u) {
     auditar_(u.id, 'REPOSICION', r.id + ' +' + c + (un ? ' u' : ' g'));
     creados.push(id);
   });
-  return { creados: creados.length };
+  // 0.29.0: si el producto estaba inactivo, vuelve a los pesajes
+  return { creados: creados.length, reactivados: creados.length ? reactivarRecipientes_(items.map(function (it) { return it.recipiente_id; }), u.id) : [] };
 }
 
 /** Anula una reposición mal ingresada: no se borra, se agrega una fila que la anula (con motivo). */

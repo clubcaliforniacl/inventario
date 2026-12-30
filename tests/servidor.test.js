@@ -483,3 +483,36 @@ test('0.28.0: desactivar varios recipientes a la vez: solo administración, todo
   assert.equal(pedir('recipientes_desactivar', { ids: [ids[0]] }, f).desactivados, 0, 'doble toque');
   assert.equal(tabla_('Auditoria').filter(a => a.accion === 'RECIPIENTE_EDITAR' && ids.some(i => String(a.detalle).startsWith(i))).length, 2);
 });
+
+test('0.29.0: stock de un producto inactivo: se reconoce, se reactiva al entrar y no se crea otro', () => {
+  iniciar();
+  const f = entrar(IDS.felipe), P = PropertiesService.getScriptProperties();
+  const crear = (producto, mas) => pedir('recipiente_crear', Object.assign({ producto, sucursal_id: 'VIT', medida: 'UNIDADES', categoria: 'X' }, mas), f).recipiente.id;
+  const hua = crear('Huautla', { medida: 'PESO', tara_g: 161.5 }), tut = crear('Tutankhamon', { medida: 'PESO', tara_g: 115.5 }), man = crear('Manual');
+  const cono = crear('Cono viejo', { nombre_crm: 'Preroll RAW' }), rol = crear('Rolador', { nombre_crm: 'Preroll RAW' });
+  assert.equal(pedir('recipientes_desactivar', { ids: [hua, tut, man, cono] }, f).desactivados, 4);
+  const act = id => verdad_(buscar_('Recipientes', 'id', id).activo), hace = min => new Date(Date.now() - min * 6e4).toISOString();
+  const previos = {}; ['crmMovimientos_', 'crmListo_', 'DIAS_MOV_CRM'].forEach(k => { previos[k] = globalThis[k]; });
+  const movs = [
+    { id: 'c1', fecha: hace(50), producto: 'Huautla', cantidad: 100, unidad: 'g', tipo: 'ingreso', nota: '' },
+    { id: 'c2', fecha: hace(40), producto: 'Tutankhamon', cantidad: 0.7, unidad: 'g', tipo: 'retiro', nota: 'perdida' },
+    { id: 'c3', fecha: hace(30), producto: 'Preroll RAW', cantidad: 5, unidad: 'un', tipo: 'ingreso', nota: '' },
+    { id: 'c4', fecha: hace(20), producto: 'Producto nunca visto', cantidad: 1, unidad: 'un', tipo: 'ingreso', nota: '' }];
+  try {
+    globalThis.crmListo_ = () => true; globalThis.crmMovimientos_ = () => movs;
+    const r = pedir('crm_movimientos', { sucursal_id: 'VIT' }, f); assert.ok(r.ok, r.error);
+    const m = Object.fromEntries(r.pendientes.map(x => [x.id, x]));
+    assert.deepEqual([m.c1.recipientes, m.c1.inactivo, m.c1.claro], [[hua], true, true]);
+    assert.deepEqual([m.c2.recipientes, m.c2.inactivo, m.c2.claro], [[tut], true, false], 'una salida de algo inactivo no se aprueba sola');
+    assert.deepEqual([m.c3.recipientes, m.c3.inactivo], [[rol], false], 'si hay uno activo, manda el activo');
+    assert.deepEqual([m.c4.recipientes, m.c4.inactivo, m.c4.claro], [[], false, false]);
+    const ok = pedir('crm_mov_resolver', { sucursal_id: 'VIT', items: [{ crm_id: 'c1', accion: 'APROBAR', recipiente_id: hua }, { crm_id: 'c2', accion: 'APROBAR', recipiente_id: tut }] }, f);
+    assert.ok(ok.ok, ok.error); assert.deepEqual(ok.reactivados, ['Huautla']);
+    assert.ok(act(hua)); assert.ok(!act(tut), 'la salida no lo reactiva');
+    assert.equal(tabla_('Movimientos').find(x => x.crm_id === 'c1').cantidad, 100);
+  } finally { Object.keys(previos).forEach(k => { if (previos[k] === undefined) delete globalThis[k]; else globalThis[k] = previos[k]; }); }
+  const x = pedir('reposicion_registrar', { sucursal_id: 'VIT', items: [{ id: 'r1', recipiente_id: man, cantidad: 3 }] }, f);
+  assert.ok(x.ok, x.error); assert.deepEqual(x.reactivados, ['Manual']); assert.ok(act(man));
+  const n = tabla_('Recipientes').length, dup = pedir('recipiente_crear', { producto: 'tutankhamon', sucursal_id: 'VIT', medida: 'PESO', tara_g: 100 }, f);
+  assert.equal(dup.ok, false); assert.match(dup.error, /inactivo/); assert.equal(tabla_('Recipientes').length, n);
+});

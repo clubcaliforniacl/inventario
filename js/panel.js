@@ -459,10 +459,11 @@ function vReposiciones(v) {
   const anul = {}; M.filter(m => m.anula_id).forEach(m => anul[m.anula_id] = m);
   const sucs = D.sucursales.filter(s => s.activa !== false && String(s.activa).toUpperCase() !== 'FALSE');
   const suc = st.f.suc || (sucs.length === 1 ? sucs[0].id : '');
-  const prods = D.recipientes.filter(r => r.activo && r.sucursal_id === suc)
+  const deSuc = D.recipientes.filter(r => r.sucursal_id === suc), prods = deSuc.filter(r => r.activo)
     .sort((a, b) => (CC.esU(a) - CC.esU(b)) || a.producto.localeCompare(b.producto));
   const opciones = '<option value="">Elija producto…</option>' + [[false, 'Se pesan (gramos)'], [true, 'Por unidades']].map(([u, t]) =>
-    `<optgroup label="${t}">${prods.filter(r => CC.esU(r) === u).map(r => `<option value="${esc(r.id)}">${esc(r.producto)}</option>`).join('')}</optgroup>`).join('');
+    `<optgroup label="${t}">${prods.filter(r => CC.esU(r) === u).map(r => `<option value="${esc(r.id)}">${esc(r.producto)}</option>`).join('')}</optgroup>`).join('')
+    + (deSuc.some(r => !r.activo) ? `<optgroup label="Inactivos (se reactivan al registrar)">${deSuc.filter(r => !r.activo).sort((a, b) => a.producto.localeCompare(b.producto)).map(r => `<option value="${esc(r.id)}">${esc(r.producto)}</option>`).join('')}</optgroup>` : '');   // 0.29.0
   const rows = M.filter(m => ['REPOSICION', 'SALIDA', 'CRM_IGNORADO'].includes(m.tipo) && (!st.f.rec || m.recipiente_id === st.f.rec) && (!st.f.trab || m.trabajadora_id === st.f.trab) && okMed(m.recipiente_id))
     .sort((a, b) => String(b.fecha_hora).localeCompare(String(a.fecha_hora)));
   const cols = [
@@ -516,7 +517,7 @@ function vReposiciones(v) {
     const res = items.map(it => `${rec(it.recipiente_id).producto}: +${cant(it.cantidad, CC.esU(rec(it.recipiente_id)))}`).join(' · ');
     if (!(await CC.confirmar('¿Registrar reposición?', res, { si: 'Registrar' }))) return;
     e.target.disabled = true;
-    try { const r = await llamar('reposicion_registrar', { sucursal_id: suc, items }); aviso(`${r.creados} reposición(es) registradas ✔`, 'ok'); await cargar(); }
+    try { const r = await llamar('reposicion_registrar', { sucursal_id: suc, items }); aviso(`${r.creados} reposición(es) registradas ✔${txtReact(r)}`, 'ok', 5000); await cargar(); }
     catch (err) { e.target.disabled = false; aviso(err.message, 'bad', 6000); }
   };
 }
@@ -571,6 +572,7 @@ function marcarTabRep() {
   if (b) b.innerHTML = 'Movimientos' + (n ? ` <span class="st warn" style="padding:0 6px;margin:0">${n}</span>` : '');
 }
 const hLocal = iso => { const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16); };
+const txtReact = r => { const x = r.reactivados || []; return x.length ? ` ${x.length === 1 ? 'Reactivado' : 'Reactivados'}: ${x.join(', ')}.` : ''; };   // 0.29.0
 function pintarMovCrm() {
   const z = $('#movCrm'), M = st.mov; if (!z || !M) return;
   const caja = h => { z.innerHTML = `<div class="card" style="display:grid;gap:10px;margin-bottom:14px"><div class="row spread"><h3 style="margin:0">Por aprobar, desde el CRM${M.lista && M.lista.length ? ` (${M.lista.length})` : ''}</h3><span class="row" style="gap:8px">${M.lista && M.lista.length > 1 ? '<button class="ok sm" data-todos>Aprobar todo</button>' : ''}<button class="sec sm" id="mcAct" ${M.cargando ? 'disabled' : ''}>Actualizar</button></span></div>${h}</div>`; $('#mcAct').onclick = leerMovCrm; };
@@ -578,16 +580,17 @@ function pintarMovCrm() {
   if (!M.lista) return caja(`<p class="aviso warn" style="margin:0">No se pudo leer el CRM ahora. ${esc(M.error || '')}</p>`);
   if (!M.lista.length) return caja(`<p class="mut" style="margin:0">Nada por aprobar ✔ Lo que registre en el CRM como ingreso o retiro aparecerá aquí (desde el ${esc(M.inicio.split('-').reverse().join('-'))}).</p>`);
   const listo = m => m.claro;
-  const prods = st.D.recipientes.filter(r => r.activo && r.sucursal_id === M.suc).sort((a, b) => a.producto.localeCompare(b.producto));
+  const prods = st.D.recipientes.filter(r => r.sucursal_id === M.suc).sort((a, b) => (!!b.activo - !!a.activo) || a.producto.localeCompare(b.producto));   // 0.29.0: los inactivos, al final
   const ok = M.lista.filter(listo).length;
   caja(`<p class="mut" style="margin:0">Apruebe solo si el producto <b>entró o salió de verdad</b>. Si fue una corrección del número de stock, toque <b>No corresponde</b>. El CRM no se modifica.<br>Lo que no apruebe <b>se aprueba solo a las 15:00 y a las 20:40</b> (domingo: 15:00 y 16:40), antes de los cierres, menos lo marcado <b>Necesita su decisión</b>.</p>
     <div style="display:grid;gap:8px">${M.lista.map((m, i) => { const u = m.unidad === 'u', ops = prods.filter(r => CC.esU(r) === u);
       return `<div class="difcrm" data-mov="${i}"><div class="row spread"><span>${m.tipo === 'ingreso' ? tag('Entrada', 'ok', '+') : tag('Salida', 'warn', '−')} <b>${esc(m.producto)}</b> · <b>${m.tipo === 'ingreso' ? '+' : '−'}${cant(m.cantidad, u)}</b></span><span class="mut">${fecha(m.fecha)}</span></div>
         ${m.nota ? `<span class="mut">${esc(m.nota)}</span>` : ''}
-        ${m.claro ? '' : `<span>${tag('Necesita su decisión', 'warn', '!')}${m.recipientes.length === 1 && !m.duplicado && !m.correccion ? ' <span class="mut">En el CRM y en el inventario la unidad es distinta (gramos o unidades)</span>' : ''}</span>`}
+        ${m.claro ? '' : `<span>${tag('Necesita su decisión', 'warn', '!')}${m.recipientes.length === 1 && !m.duplicado && !m.correccion && !(m.inactivo && m.tipo === 'retiro') ? ' <span class="mut">En el CRM y en el inventario la unidad es distinta (gramos o unidades)</span>' : ''}</span>`}
+        ${m.inactivo ? `<span class="aviso" style="margin:0">${m.tipo === 'ingreso' ? 'Este producto está <b>inactivo</b> en el inventario. Al aprobar <b>se reactiva solo</b>, con su mismo envase e historial.' : 'Este producto está <b>inactivo</b>. Al aprobar se anota la salida y sigue inactivo.'}</span>` : ''}
         ${m.correccion ? '<span class="aviso warn" style="margin:0">Parece una corrección del stock: es igual a la diferencia que mostró el último inventario. Si solo corrigió el número, toque <b>No corresponde</b>.</span>' : ''}
         ${m.duplicado ? `<span class="aviso warn" style="margin:0">Ya hay una reposición igual escrita a mano (${fecha(m.duplicado)}). Si es la misma, toque <b>No corresponde</b>.</span>` : ''}
-        <div class="row" style="gap:8px;align-items:end"><label style="flex:2;min-width:180px">Producto del inventario<select data-k="rec">${m.recipientes.length === 1 ? '' : `<option value="">${m.recipientes.length ? '¿En cuál envase?' : '¿Qué producto es?'}</option>`}${(m.recipientes.length ? ops.filter(r => m.recipientes.includes(r.id)) : ops).map(r => `<option value="${esc(r.id)}">${esc(r.producto)}</option>`).join('')}</select></label>
+        <div class="row" style="gap:8px;align-items:end"><label style="flex:2;min-width:180px">Producto del inventario<select data-k="rec">${m.recipientes.length === 1 ? '' : `<option value="">${m.recipientes.length ? '¿En cuál envase?' : '¿Qué producto es?'}</option>`}${(m.recipientes.length ? ops.filter(r => m.recipientes.includes(r.id)) : ops).map(r => `<option value="${esc(r.id)}">${esc(r.producto)}${r.activo ? '' : ' (inactivo)'}</option>`).join('')}</select></label>
           <label style="flex:1;min-width:170px">Hora en que ${m.tipo === 'ingreso' ? 'entró' : 'salió'}<input type="datetime-local" data-k="hora" value="${hLocal(m.fecha)}"></label>
           <button data-ok>Aprobar</button><button class="sec" data-no>No corresponde</button></div>
         ${m.recipientes.length ? '' : `<div class="row" style="gap:8px;align-items:center"><span class="mut" style="flex:1;min-width:200px">Al aprobar, el inventario recordará que «${esc(m.producto)}» es el producto elegido: la próxima vez se reconoce solo. ¿No está en la lista?</span><button class="sec sm" data-nuevo>Agregar producto nuevo</button></div>`}</div>`; }).join('')}</div>
@@ -597,7 +600,7 @@ function pintarMovCrm() {
   const enviar = async items => {
     z.querySelectorAll('button').forEach(b => { b.disabled = true; });
     try { const r = await llamar('crm_mov_resolver', { sucursal_id: M.suc, items });
-      aviso(`${r.registrados} ${r.registrados === 1 ? 'movimiento listo' : 'movimientos listos'} ✔${r.recalculados.length ? ' Ventas CRM se volvió a calcular.' : ''}`, 'ok', 5000); await cargar(); }
+      aviso(`${r.registrados} ${r.registrados === 1 ? 'movimiento listo' : 'movimientos listos'} ✔${r.recalculados.length ? ' Ventas CRM se volvió a calcular.' : ''}${txtReact(r)}`, 'ok', 5000); await cargar(); }
     catch (e) { aviso(e.message, 'bad', 8000); pintarMovCrm(); }
   };
   z.querySelectorAll('[data-mov]').forEach(d => { const i = Number(d.dataset.mov), m = M.lista[i];
