@@ -70,8 +70,29 @@ function derivados() {
 }
 
 /* ---------- inicio ---------- */
+const K_ACT = 'cc_panel_act';
+/** 0.29.1: «Actualizar»: baja la versión publicada (saltándose las copias guardadas) y recarga en la misma pestaña y con los mismos filtros. */
+$('#btnAct').onclick = async e => {
+  const b = e.currentTarget; b.disabled = true; b.textContent = 'Actualizando…';
+  try {
+    const bajar = u => fetch(u, { cache: 'reload', signal: AbortSignal.timeout(15000) }).then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
+    const [html] = await Promise.all(['panel.html', 'index.html', 'recipientes.html'].map(bajar));
+    const ver = (html.match(/js\/comun\.js\?v=([\d.]+)/) || [])[1] || '';
+    sessionStorage.setItem(K_ACT, JSON.stringify({ ver, antes: CC.PAG_VER, u: st.user && st.user.id, tab: st.tab, f: st.f }));
+    location.reload();
+  } catch (err) { b.disabled = false; b.textContent = '↻ Actualizar'; aviso('No se pudo actualizar. Revise la conexión a internet e intente de nuevo.', 'bad', 6000); }
+};
+function trasActualizar() {
+  let a = null; try { a = JSON.parse(sessionStorage.getItem(K_ACT)); } catch (e) { /* nada */ }
+  sessionStorage.removeItem(K_ACT);
+  if (!a) return;
+  if (a.u === st.user.id) { st.tab = a.tab || st.tab; Object.assign(st.f, a.f); }
+  aviso(a.ver && a.ver !== CC.PAG_VER ? 'Todavía no llega la versión nueva. Cierre la aplicación y ábrala de nuevo.'
+    : a.antes !== CC.PAG_VER ? `Actualizado a la versión ${CC.PAG_VER} ✔` : `Datos al día ✔ Ya tenía la última versión (${CC.PAG_VER}).`, a.ver && a.ver !== CC.PAG_VER ? 'warn' : 'ok', 5000);
+}
 async function iniciar() {
   st.user = await CC.requerirSesion(app, { soloAdmin: true });
+  trasActualizar();
   $('#usuario').textContent = st.user.nombre; $('#btnSalir').classList.remove('hidden');
   render(); await cargar();
 }

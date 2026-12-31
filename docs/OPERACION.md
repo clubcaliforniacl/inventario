@@ -65,6 +65,7 @@ La página y el servidor pueden tener versiones distintas. Cada uno acepta los p
 
 ## Aplicación instalable (0.22.0)
 
+- **Botón ↻ Actualizar (0.29.1)**, arriba en el Panel: trae los cambios publicados y los datos al día sin cerrar la aplicación. Vuelve a la misma pestaña con los mismos filtros; lo escrito sin guardar se pierde.
 - La página se puede instalar como aplicación: en Chrome (Android o computador), botón **Instalar app** de la barra o menú ⋮ › *Instalar aplicación*; en iPhone/iPad, Safari › Compartir › *Agregar a inicio*.
 - Hay dos: **Inventario** (pesaje, para las tablets) y **Panel Club** (administración).
 - `sw.js` guarda la página para abrirla sin internet. Siempre pide primero la versión de internet, así cada publicación llega sola. No toca los pedidos al servidor ni los envíos: de eso se encarga la cola de la página.
