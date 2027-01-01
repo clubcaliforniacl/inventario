@@ -11,7 +11,7 @@
  *  - Pesajes, HistorialTaras y Auditoria solo reciben filas nuevas (nunca se editan ni borran).
  *  - Toda petición trae el token del equipo; las acciones con datos personales traen usuario + PIN.
  */
-var VERSION = '0.29.0';
+var VERSION = '0.29.2';
 var TZ = 'America/Santiago';
 
 var ESQUEMA = {
@@ -568,8 +568,8 @@ function accTrabajadoraGuardar_(d, u) {
 /* ====================== Procedimientos y pesajes (etapa 6) ====================== */
 
 // 0.20.6: días especiales (feriados) con otro horario que el de su día de la semana: 'SUCURSAL|AAAA-MM-DD': 'UNICO' | 'AM+PM' | 'NINGUNO'
-// 0.21.1: 25-12 y 01-01 sin turno (decisión de Dirección, 26-12-2026). VDM está en pausa; se carga igual por si se reactiva.
-var TURNOS_FECHA = { 'VIT|2026-12-24': 'UNICO', 'VIT|2026-12-25': 'NINGUNO', 'VIT|2027-01-01': 'NINGUNO',
+// 0.21.1: 25-12 sin turno. 0.29.2: el 01-01 y el 02-01-2027 Vitacura abre con un solo turno (Dirección, 01-01-2027); el domingo 03-01 ya es de un turno. VDM está en pausa; se carga igual por si se reactiva.
+var TURNOS_FECHA = { 'VIT|2026-12-24': 'UNICO', 'VIT|2026-12-25': 'NINGUNO', 'VIT|2027-01-01': 'UNICO', 'VIT|2027-01-02': 'UNICO',
   'VDM|2026-12-25': 'NINGUNO', 'VDM|2027-01-01': 'NINGUNO' };
 var FILAS_RECIENTES = 6000; // los procedimientos en curso y sus pesajes están siempre entre las últimas filas
 

@@ -516,3 +516,11 @@ test('0.29.0: stock de un producto inactivo: se reconoce, se reactiva al entrar 
   const n = tabla_('Recipientes').length, dup = pedir('recipiente_crear', { producto: 'tutankhamon', sucursal_id: 'VIT', medida: 'PESO', tara_g: 100 }, f);
   assert.equal(dup.ok, false); assert.match(dup.error, /inactivo/); assert.equal(tabla_('Recipientes').length, n);
 });
+
+test('0.29.2: 1, 2 y 3 de enero de 2027 con un solo turno en Vitacura; el lunes 4 vuelve a dos', () => {
+  iniciar();
+  const un = [['APERTURA', 'UNICO'], ['CIERRE', 'UNICO']];
+  ['2027-01-01', '2027-01-02', '2027-01-03'].forEach(f => { assert.deepEqual(secuenciaDia_('VIT', f), un, f); assert.deepEqual(horasAutoCrm_('VIT', f), HORAS_AUTO_CRM.UNICO, f); });
+  assert.equal(secuenciaDia_('VIT', '2027-01-04').length, 4);
+  assert.deepEqual(secuenciaDia_('VIT', '2026-12-25'), []);
+});
